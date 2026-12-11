@@ -16,6 +16,7 @@ class TemplatesScreen extends StatefulWidget {
 
 class _TemplatesScreenState extends State<TemplatesScreen> {
   bool _busy = false;
+  List<TaskTemplate>? _optimistic;
 
   Future<void> _edit([TaskTemplate? template]) async {
     final controller = widget.controller;
@@ -52,9 +53,30 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
     await _change(() => widget.controller.api.deleteTemplate(template.id));
   }
 
-  Future<void> _change([Future<void> Function()? mutation]) async {
+  Future<void> _reorder(int oldIndex, int newIndex) async {
+    if (_busy || oldIndex == newIndex) return;
+    final controller = widget.controller;
+    final reordered = List<TaskTemplate>.of(controller.templates);
+    if (oldIndex < 0 ||
+        oldIndex >= reordered.length ||
+        newIndex < 0 ||
+        newIndex >= reordered.length) {
+      return;
+    }
+    final moved = reordered.removeAt(oldIndex);
+    reordered.insert(newIndex, moved);
+    await _change(
+      () => controller.api.reorderTemplates([for (final template in reordered) template.id]),
+      reordered,
+    );
+  }
+
+  Future<void> _change([Future<void> Function()? mutation, List<TaskTemplate>? optimistic]) async {
     if (_busy) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _optimistic = optimistic;
+    });
     final controller = widget.controller;
     var reloading = mutation == null;
     try {
@@ -64,15 +86,22 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
     } catch (error) {
       if (mounted) {
         final message = error is ApiException ? error.message : 'Şablon işlemi tamamlanamadı.';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(reloading ? 'Şablon listesi yenilenemedi. $message' : message),
-            action: reloading ? SnackBarAction(label: 'Tekrar dene', onPressed: _change) : null,
-          ),
-        );
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(reloading ? 'Şablon listesi yenilenemedi. $message' : message),
+              action: reloading ? SnackBarAction(label: 'Tekrar dene', onPressed: _change) : null,
+            ),
+          );
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _optimistic = null;
+        });
+      }
     }
   }
 
@@ -82,8 +111,9 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
     return ListenableBuilder(
       listenable: controller,
       builder: (context, _) {
-        final templates = controller.templates;
+        final templates = _optimistic ?? controller.templates;
         final atLimit = templates.length >= TaskTemplate.limit;
+        final theme = Theme.of(context);
         return Scaffold(
           appBar: AppBar(
             title: Text('Şablonlarım (${templates.length} / ${TaskTemplate.limit})'),
@@ -95,32 +125,74 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
               ),
             ],
           ),
-          body: ListView(
-            children: [
-              if (atLimit) const ListTile(title: Text('En fazla ${TaskTemplate.limit} şablon')),
-              if (templates.isEmpty) const ListTile(title: Text('Henüz şablon yok.')),
-              for (final template in templates)
-                ListTile(
-                  leading: Icon(
-                    Icons.circle,
-                    size: 16,
-                    color: parseHexColor(
-                      template.color ?? controller.calendarOf(template.calendarId)?.color,
+          body: ReorderableListView.builder(
+            buildDefaultDragHandles: false,
+            header: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (templates.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                    child: Text(
+                      'Sırayı değiştirmek için tutamaktan sürükle',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
                     ),
                   ),
-                  title: Text(template.title),
-                  subtitle: Text(
-                    ['${template.durationMinutes} dk', ?template.defaultStartTime].join(' · '),
-                  ),
-                  onTap: _busy ? null : () => _edit(template),
-                  trailing: PopupMenuButton<String>(
-                    enabled: !_busy,
-                    tooltip: 'Şablon seçenekleri',
-                    onSelected: (_) => _delete(template),
-                    itemBuilder: (_) => const [PopupMenuItem(value: 'delete', child: Text('Sil'))],
-                  ),
+                if (atLimit) const ListTile(title: Text('En fazla ${TaskTemplate.limit} şablon')),
+                if (templates.isEmpty) const ListTile(title: Text('Henüz şablon yok.')),
+              ],
+            ),
+            itemCount: templates.length,
+            onReorderItem: _reorder,
+            itemBuilder: (context, index) {
+              final template = templates[index];
+              return ListTile(
+                key: ValueKey(template.id),
+                leading: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Tooltip(
+                      message: 'Sıralamak için sürükle',
+                      child: ReorderableDragStartListener(
+                        index: index,
+                        enabled: !_busy,
+                        child: MouseRegion(
+                          cursor: _busy ? SystemMouseCursors.basic : SystemMouseCursors.grab,
+                          child: Padding(
+                            padding: const EdgeInsets.all(8),
+                            child: Icon(
+                              Icons.drag_handle,
+                              color: _busy ? theme.disabledColor : null,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      Icons.circle,
+                      size: 16,
+                      color: parseHexColor(
+                        template.color ?? controller.calendarOf(template.calendarId)?.color,
+                      ),
+                    ),
+                  ],
                 ),
-            ],
+                title: Text(template.title),
+                subtitle: Text(
+                  ['${template.durationMinutes} dk', ?template.defaultStartTime].join(' · '),
+                ),
+                onTap: _busy ? null : () => _edit(template),
+                trailing: PopupMenuButton<String>(
+                  enabled: !_busy,
+                  tooltip: 'Şablon seçenekleri',
+                  onSelected: (_) => _delete(template),
+                  itemBuilder: (_) => const [PopupMenuItem(value: 'delete', child: Text('Sil'))],
+                ),
+              );
+            },
           ),
         );
       },

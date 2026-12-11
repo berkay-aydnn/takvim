@@ -1,4 +1,4 @@
-import 'package:takvim_server/takvim_server.dart';
+import 'package:takvim_core/takvim_core.dart';
 
 Task makeTask({
   String id = 'task-1',

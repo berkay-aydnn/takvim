@@ -25,6 +25,16 @@ class TaskService {
 
   Future<List<TaskTemplate>> templates() => _repository.listTemplates();
 
+  static const invalidTemplateOrder = ApiException.validation({
+    'ids': 'Mevcut şablon kimliklerinin tamamı birer kez gönderilmeli',
+  });
+
+  Future<void> reorderTemplates(List<String> ids) async {
+    if (!await _repository.reorderTemplates(List<String>.of(ids))) {
+      throw invalidTemplateOrder;
+    }
+  }
+
   Future<TaskTemplate> createTemplate(Map<String, Object?> body) async {
     final draft = (await _validator()).parseTemplateDraft(body);
     final template = await _repository.insertTemplate(draft);
@@ -73,9 +83,6 @@ class TaskService {
     final draft = (await _validator()).parseDraft(merged);
     final updated = await _repository.updateTask(id, draft);
     if (updated == null) throw const ApiException.notFound('Görev bulunamadı.');
-    if (draft.recurrence == null && existing.recurrence != null) {
-      await _repository.deleteExceptionsOf(id);
-    }
     return updated;
   }
 

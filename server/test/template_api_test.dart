@@ -46,10 +46,30 @@ void main() {
     final (listStatus, list) = await call('GET', '/templates');
     expect(listStatus, 200);
     expect((list as List).map((template) => (template as Map)['title']), [
-      'Bisiklet',
+      ...defaultTemplates.map((template) => template.title),
       'Yürüyüş',
-      'Spor',
+      'Bisiklet',
     ]);
+  });
+
+  test('PUT /templates/order geçerli sıralamayı kaydeder, geçersiz listeyi reddeder', () async {
+    final ids = defaultTemplates.map((template) => template.id).toList().reversed.toList();
+    expect(await call('PUT', '/templates/order', {'ids': ids}), (204, null));
+
+    for (final invalid in [
+      ids.skip(1).toList(),
+      [ids.first, ...ids.skip(2), ids.first],
+      [5],
+    ]) {
+      final (status, body) = await call('PUT', '/templates/order', {'ids': invalid});
+      expect(status, 400);
+      final error = (body as Map)['error'] as Map;
+      expect(error['code'], 'validation_failed');
+      expect(error['fields'], contains('ids'));
+    }
+
+    final (_, list) = await call('GET', '/templates');
+    expect((list as List).map((template) => (template as Map)['id']), ids);
   });
 
   test('POST /templates eşzamanlı isteklerde 11. kayıt için 409 döner', () async {

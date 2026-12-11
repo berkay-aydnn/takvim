@@ -13,6 +13,7 @@ abstract interface class CalendarApi {
   Future<TaskTemplate> createTemplate(TaskTemplateInput input);
   Future<TaskTemplate> updateTemplate(String id, Map<String, Object?> patch);
   Future<void> deleteTemplate(String id);
+  Future<void> reorderTemplates(List<String> ids);
   Future<List<Occurrence>> fetchOccurrences(DateTime from, DateTime to);
   Future<Task> fetchTask(String id);
   Future<Task> createTask(TaskInput input);
@@ -59,6 +60,10 @@ class HttpCalendarApi implements CalendarApi {
   @override
   Future<void> deleteTemplate(String id) =>
       _send('DELETE', '/templates/${Uri.encodeComponent(id)}');
+
+  @override
+  Future<void> reorderTemplates(List<String> ids) =>
+      _send('PUT', '/templates/order', {'ids': ids});
 
   @override
   Future<List<Occurrence>> fetchOccurrences(DateTime from, DateTime to) async {

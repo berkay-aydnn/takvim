@@ -190,7 +190,7 @@ Hazır görev şablonları. Yanıt `200`: `Template[]`.
 Şablonlar önce `sort_order`, sonra `title` alanına göre sıralanır.
 
 ### `POST /templates`
-Yeni şablon oluşturur. Gövdeye `id` dışındaki Template alanları gönderilir. Nullable alanlar atlanabilir.
+Yeni şablon oluşturur ve listenin sonuna ekler. Gövdeye `id` dışındaki Template alanları gönderilir. Nullable alanlar atlanabilir.
 
 Yanıt `201` ile `Template`, doğrulama hatasında `400` ile `validation_failed` ve `fields` döner.
 Sınır doluysa yanıt `409` olur.
@@ -198,6 +198,12 @@ Sınır doluysa yanıt `409` olur.
 ```json
 { "error": { "code": "template_limit", "message": "En fazla 10 şablon oluşturabilirsin." } }
 ```
+
+### `PUT /templates/order`
+
+Gövde `{"ids":["tpl-spor","tpl-calis","tpl-alisveris","tpl-toplanti"]}` biçimindedir.
+Mevcut şablon kimliklerinin her biri istenen sırada bir kez yer almalıdır.
+Başarılı yanıtta gövdesiz `204`, geçersiz listede `400`, `validation_failed` ve `fields.ids` döner.
 
 ### `PATCH /templates/:id`
 Yalnız gönderilen alanları değiştirir. `color`, `reminderMinutesBefore` ve `defaultStartTime` için `null` değeri alanı temizler.

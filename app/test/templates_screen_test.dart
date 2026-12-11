@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:takvim_app/models/calendar_layer.dart';
@@ -16,6 +18,10 @@ const _sport = TaskTemplateInput(
   defaultStartTime: '18:30',
 );
 
+const _reading = TaskTemplateInput(title: 'Okuma', durationMinutes: 30, calendarId: 'cal-kisisel');
+
+const _coding = TaskTemplateInput(title: 'Kodlama', durationMinutes: 90, calendarId: 'cal-ders');
+
 class _ReloadFailingApi extends FakeCalendarApi {
   bool failReload = false;
 
@@ -23,6 +29,16 @@ class _ReloadFailingApi extends FakeCalendarApi {
   Future<List<TaskTemplate>> fetchTemplates() async {
     if (failReload) throw const NetworkException();
     return super.fetchTemplates();
+  }
+}
+
+class _SlowReorderApi extends FakeCalendarApi {
+  final reorderGate = Completer<void>();
+
+  @override
+  Future<void> reorderTemplates(List<String> ids) async {
+    await reorderGate.future;
+    return super.reorderTemplates(ids);
   }
 }
 
@@ -40,6 +56,19 @@ Future<CalendarController> _open(WidgetTester tester, FakeCalendarApi api) async
   );
   await tester.pumpAndSettle();
   return controller;
+}
+
+Future<void> _dragHandle(WidgetTester tester, int fromIndex, double dy) async {
+  final handle = find.byIcon(Icons.drag_handle).at(fromIndex);
+  final gesture = await tester.startGesture(tester.getCenter(handle));
+  await tester.pump();
+  const steps = 6;
+  for (var i = 0; i < steps; i++) {
+    await gesture.moveBy(Offset(0, dy / steps));
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+  await gesture.up();
+  await tester.pump();
 }
 
 void main() {
@@ -136,5 +165,88 @@ void main() {
 
     expect(controller.templates.single.title, 'Spor');
     expect(api.calls.where((call) => call == 'createTemplate'), hasLength(1));
+  });
+
+  testWidgets('sürükleyince şablon sırası API üzerinden güncellenir', (tester) async {
+    final api = FakeCalendarApi();
+    await api.createTemplate(_sport);
+    await api.createTemplate(_reading);
+    await api.createTemplate(_coding);
+    final controller = await _open(tester, api);
+
+    expect(find.text('Sırayı değiştirmek için tutamaktan sürükle'), findsOneWidget);
+    final handles = find.byIcon(Icons.drag_handle);
+    final dy = tester.getCenter(handles.at(2)).dy - tester.getCenter(handles.at(0)).dy + 20;
+    await _dragHandle(tester, 0, dy);
+    await tester.pumpAndSettle();
+
+    expect(api.calls, contains('reorderTemplates:tpl-2,tpl-3,tpl-1'));
+    expect(controller.templates.map((t) => t.id).toList(), ['tpl-2', 'tpl-3', 'tpl-1']);
+    expect(
+      tester.getTopLeft(find.text('Okuma')).dy,
+      lessThan(tester.getTopLeft(find.text('Kodlama')).dy),
+    );
+    expect(
+      tester.getTopLeft(find.text('Kodlama')).dy,
+      lessThan(tester.getTopLeft(find.text('Spor')).dy),
+    );
+  });
+
+  testWidgets('sıralama hatasında eski sıraya dönülür ve SnackBar gösterilir', (tester) async {
+    final api = FakeCalendarApi();
+    await api.createTemplate(_sport);
+    await api.createTemplate(_reading);
+    await api.createTemplate(_coding);
+    final controller = await _open(tester, api);
+    api.failWith = const NetworkException();
+
+    final handles = find.byIcon(Icons.drag_handle);
+    final dy = tester.getCenter(handles.at(2)).dy - tester.getCenter(handles.at(0)).dy + 20;
+    await _dragHandle(tester, 0, dy);
+    await tester.pumpAndSettle();
+
+    expect(api.calls, contains('reorderTemplates:tpl-2,tpl-3,tpl-1'));
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(find.text(const NetworkException().message), findsOneWidget);
+    expect(controller.templates.map((t) => t.id).toList(), ['tpl-1', 'tpl-2', 'tpl-3']);
+    expect(
+      tester.getTopLeft(find.text('Spor')).dy,
+      lessThan(tester.getTopLeft(find.text('Okuma')).dy),
+    );
+    expect(
+      tester.getTopLeft(find.text('Okuma')).dy,
+      lessThan(tester.getTopLeft(find.text('Kodlama')).dy),
+    );
+  });
+
+  testWidgets('sıralama sürerken iyimser sıra görünür ve ikinci sıralama engellenir', (
+    tester,
+  ) async {
+    final api = _SlowReorderApi();
+    await api.createTemplate(_sport);
+    await api.createTemplate(_reading);
+    final controller = await _open(tester, api);
+
+    final handles = find.byIcon(Icons.drag_handle);
+    final dy = tester.getCenter(handles.at(1)).dy - tester.getCenter(handles.at(0)).dy + 20;
+    await _dragHandle(tester, 0, dy);
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(
+      tester.getTopLeft(find.text('Okuma')).dy,
+      lessThan(tester.getTopLeft(find.text('Spor')).dy),
+    );
+    expect(controller.templates.map((t) => t.id).toList(), ['tpl-1', 'tpl-2']);
+
+    await _dragHandle(tester, 0, dy);
+    await tester.pump(const Duration(milliseconds: 300));
+
+    api.reorderGate.complete();
+    await tester.pumpAndSettle();
+
+    expect(api.calls.where((call) => call.startsWith('reorderTemplates:')).toList(), [
+      'reorderTemplates:tpl-2,tpl-1',
+    ]);
+    expect(controller.templates.map((t) => t.id).toList(), ['tpl-2', 'tpl-1']);
   });
 }

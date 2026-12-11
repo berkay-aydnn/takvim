@@ -53,6 +53,16 @@ class FakeCalendarApi implements CalendarApi {
   }
 
   @override
+  Future<void> reorderTemplates(List<String> ids) async {
+    calls.add('reorderTemplates:${ids.join(',')}');
+    if (failWith != null) throw failWith!;
+    final reordered = {for (final id in ids) id: _templates[id]!};
+    _templates
+      ..clear()
+      ..addAll(reordered);
+  }
+
+  @override
   Future<void> deleteTemplate(String id) async {
     calls.add('deleteTemplate:$id');
     if (failWith != null) throw failWith!;

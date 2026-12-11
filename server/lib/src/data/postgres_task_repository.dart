@@ -1,12 +1,7 @@
 import 'package:postgres/postgres.dart';
+import 'package:takvim_core/takvim_core.dart';
 
-import '../domain/local_date.dart';
-import '../domain/time_format.dart';
-import '../models/calendar_layer.dart';
-import '../models/occurrence.dart';
-import '../models/task.dart';
 import 'schema.dart';
-import 'task_repository.dart';
 
 class PostgresTaskRepository implements TaskRepository {
   PostgresTaskRepository(this._db);
@@ -29,8 +24,10 @@ class PostgresTaskRepository implements TaskRepository {
   }
 
   @override
-  Future<List<CalendarLayer>> listCalendars() async {
-    final rows = await _db.execute(
+  Future<List<CalendarLayer>> listCalendars() => _listCalendars(_db);
+
+  Future<List<CalendarLayer>> _listCalendars(Session session) async {
+    final rows = await session.execute(
       'SELECT id, name, kind, color FROM calendars ORDER BY sort_order, id',
     );
     return [
@@ -48,9 +45,11 @@ class PostgresTaskRepository implements TaskRepository {
       'id, title, duration_minutes, calendar_id, color, reminder_minutes_before, default_start_time';
 
   @override
-  Future<List<TaskTemplate>> listTemplates() async {
-    final rows = await _db.execute(
-      'SELECT $_templateColumns FROM templates ORDER BY sort_order, title',
+  Future<List<TaskTemplate>> listTemplates() => _listTemplates(_db);
+
+  Future<List<TaskTemplate>> _listTemplates(Session session) async {
+    final rows = await session.execute(
+      'SELECT $_templateColumns FROM templates ORDER BY sort_order, title, id',
     );
     return rows.map(_templateFromRow).toList();
   }
@@ -63,9 +62,10 @@ class PostgresTaskRepository implements TaskRepository {
         Sql.named('''
           INSERT INTO templates
             (id, title, duration_minutes, calendar_id, color, reminder_minutes_before,
-             default_start_time)
+             default_start_time, sort_order)
           SELECT 'tpl-' || gen_random_uuid()::text, @title:text, @durationMinutes:int4,
-                 @calendarId:text, @color:text, @reminderMinutesBefore:int8, @defaultStartTime:text
+                 @calendarId:text, @color:text, @reminderMinutesBefore:int8, @defaultStartTime:text,
+                 (SELECT COALESCE(max(sort_order), 0) + 1 FROM templates)
           WHERE (SELECT count(*) FROM templates) < @limit:int4
           RETURNING $_templateColumns
         '''),
@@ -105,6 +105,30 @@ class PostgresTaskRepository implements TaskRepository {
   }
 
   @override
+  Future<bool> reorderTemplates(List<String> ids) {
+    final order = List<String>.of(ids);
+    return _db.runTx((tx) async {
+      await tx.execute('LOCK TABLE templates IN SHARE ROW EXCLUSIVE MODE');
+      final rows = await tx.execute('SELECT id FROM templates');
+      final current = rows.map((row) => row[0] as String).toSet();
+      if (order.length != current.length ||
+          order.toSet().length != order.length ||
+          !order.every(current.contains)) {
+        return false;
+      }
+      await tx.execute(
+        Sql.named('''
+          UPDATE templates AS t SET sort_order = ordering.position::integer - 1
+          FROM unnest(@ids:_text) WITH ORDINALITY AS ordering(id, position)
+          WHERE t.id = ordering.id
+        '''),
+        parameters: {'ids': order},
+      );
+      return true;
+    }, settings: TransactionSettings(isolationLevel: IsolationLevel.readCommitted));
+  }
+
+  @override
   Future<bool> deleteTemplate(String id) async {
     final result = await _db.execute(
       Sql.named('DELETE FROM templates WHERE id = @id:text'),
@@ -124,8 +148,10 @@ class PostgresTaskRepository implements TaskRepository {
   );
 
   @override
-  Future<List<Task>> listTasks() async {
-    final rows = await _db.execute('$_taskSelect ORDER BY t.start_at, t.title');
+  Future<List<Task>> listTasks() => _listTasks(_db);
+
+  Future<List<Task>> _listTasks(Session session) async {
+    final rows = await session.execute('$_taskSelect ORDER BY t.start_at, t.title');
     return rows.map(_taskFromRow).toList();
   }
 
@@ -179,6 +205,7 @@ class PostgresTaskRepository implements TaskRepository {
       );
       if (result.affectedRows == 0) return null;
       await _writeRecurrence(tx, id, draft.recurrence);
+      if (draft.recurrence == null) await _deleteExceptionsOf(tx, id);
       return _findTask(tx, id);
     });
   }
@@ -193,8 +220,14 @@ class PostgresTaskRepository implements TaskRepository {
   }
 
   @override
-  Future<List<RecurrenceException>> listExceptions(Iterable<String> taskIds) async {
-    final rows = await _db.execute(
+  Future<List<RecurrenceException>> listExceptions(Iterable<String> taskIds) =>
+      _listExceptions(_db, taskIds);
+
+  Future<List<RecurrenceException>> _listExceptions(
+    Session session,
+    Iterable<String> taskIds,
+  ) async {
+    final rows = await session.execute(
       Sql.named('''
         SELECT id, task_id, occurrence_date, type, overrides
         FROM recurrence_exceptions
@@ -243,12 +276,35 @@ class PostgresTaskRepository implements TaskRepository {
   }
 
   @override
-  Future<void> deleteExceptionsOf(String taskId) async {
-    await _db.execute(
+  Future<void> deleteExceptionsOf(String taskId) => _deleteExceptionsOf(_db, taskId);
+
+  Future<void> _deleteExceptionsOf(Session session, String taskId) async {
+    await session.execute(
       Sql.named('DELETE FROM recurrence_exceptions WHERE task_id = @taskId:uuid'),
       parameters: {'taskId': taskId},
     );
   }
+
+  Future<Map<String, Object?>> exportSnapshot() => _db.runTx(
+    (tx) async {
+      final calendars = await _listCalendars(tx);
+      final templates = await _listTemplates(tx);
+      final tasks = await _listTasks(tx);
+      final exceptions = tasks.isEmpty
+          ? const <RecurrenceException>[]
+          : await _listExceptions(tx, tasks.map((task) => task.id));
+      return buildSnapshot(
+        calendars: calendars,
+        templates: templates,
+        tasks: tasks,
+        exceptions: exceptions,
+      );
+    },
+    settings: TransactionSettings(
+      isolationLevel: IsolationLevel.repeatableRead,
+      accessMode: AccessMode.readOnly,
+    ),
+  );
 
   Future<void> deleteAllTasks() async {
     await _db.execute('DELETE FROM tasks');

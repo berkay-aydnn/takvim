@@ -15,6 +15,8 @@ abstract interface class TaskRepository {
     TaskTemplateDraft Function(TaskTemplate) applyPatch,
   );
 
+  Future<bool> reorderTemplates(List<String> ids);
+
   Future<bool> deleteTemplate(String id);
 
   Future<List<Task>> listTasks();

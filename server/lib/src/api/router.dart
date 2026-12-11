@@ -1,8 +1,7 @@
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
-import '../domain/task_service.dart';
-import 'api_exception.dart';
+import 'package:takvim_core/takvim_core.dart';
 import 'json.dart';
 import 'middleware.dart';
 
@@ -14,6 +13,15 @@ Handler buildHandler(TaskService service) {
     ..post('/templates', (Request request) async {
       final template = await service.createTemplate(await readJsonObject(request));
       return jsonResponse(template, status: 201);
+    })
+    ..put('/templates/order', (Request request) async {
+      final body = await readJsonObject(request);
+      final ids = body['ids'];
+      if (ids is! List || ids.any((id) => id is! String)) {
+        throw TaskService.invalidTemplateOrder;
+      }
+      await service.reorderTemplates(ids.cast<String>());
+      return Response(204);
     })
     ..patch('/templates/<id>', (Request request, String id) async {
       return jsonResponse(await service.updateTemplate(id, await readJsonObject(request)));

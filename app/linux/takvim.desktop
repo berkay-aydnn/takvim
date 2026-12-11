@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Takvim
+Comment=Haftalık plan, çetele ve şablonlar
+Exec=TAKVIM_BUNDLE/takvim_app
+Icon=TAKVIM_BUNDLE/data/app_icon.png
+StartupWMClass=com.berkay.takvim_app
+Categories=Office;Calendar;
+Terminal=false

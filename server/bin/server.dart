@@ -25,8 +25,8 @@ Future<void> main() async {
       .addMiddleware(logRequests())
       .addHandler(buildHandler(TaskService(repository)));
 
-  final server = await io.serve(handler, InternetAddress.anyIPv4, config.port);
-  stdout.writeln('Takvim API http://localhost:${server.port} adresinde çalışıyor.');
+  final server = await io.serve(handler, config.host, config.port);
+  stdout.writeln('Takvim API http://${config.host}:${server.port} adresinde çalışıyor.');
 
   ProcessSignal.sigint.watch().first.then((_) async {
     stdout.writeln('Kapatılıyor...');

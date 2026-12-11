@@ -1,13 +1,14 @@
 # Takvim ve Görev Yönetimi
 
-İki parçalı takvim uygulaması: ortak bir Dart + PostgreSQL backend'i ve tek kodla hem masaüstünde (Linux) hem telefonda (Android/iOS) çalışan Flutter uygulaması.
-Masaüstü ve telefon aynı REST API ile konuşur, bu yüzden ikisi de aynı takvimi gösterir.
+Takvim, Linux masaüstünde ve Android/iOS telefonlarda sunucusuz çalışan bir Flutter uygulamasıdır.
+Her cihaz planını kendi veri dosyasında saklar. Planı JSON olarak dışa aktarıp diğer cihazda içe aktarabilirsin.
 
 ## Klasörler
 
 | Klasör | İçerik |
 |---|---|
-| `server/` | Dart + shelf REST API, PostgreSQL. Tekrar motoru ve doğrulama burada. |
+| `core/` | Yerel dosya deposu, tekrar motoru ve doğrulama |
+| `server/` | İsteğe bağlı Dart + shelf REST API ve PostgreSQL aktarım aracı |
 | `app/` | Flutter uygulaması: masaüstü (Linux) + mobil (Android/iOS), bildirimler |
 | `docs/` | API sözleşmesi, görev haritası, yol haritası |
 
@@ -23,11 +24,44 @@ Masaüstü ve telefon aynı REST API ile konuşur, bu yüzden ikisi de aynı tak
 
 - Flutter SDK (Dart dahil): `~/development/flutter/bin` PATH'te olmalı
 - Linux masaüstü derlemesi için: `clang cmake ninja-build gtk3-devel` (Fedora paket adları)
-- PostgreSQL 15+ (veya podman/docker ile konteyner)
+- Android derlemesi için Android SDK, iOS derlemesi için macOS ve Xcode
 
 ## Çalıştırma
 
-### 1. Veritabanı
+### Uygulama (masaüstü + mobil)
+
+Sunucu veya PostgreSQL başlatmadan uygulamayı çalıştırabilirsin.
+
+```bash
+cd app
+flutter pub get
+flutter run -d linux
+```
+
+Android veya iOS için `flutter devices` ile cihaz kimliğini bul ve `flutter run -d <cihaz-kimliği>` ile çalıştır.
+
+Linux'ta plan varsayılan olarak `~/.local/share/com.berkay.takvim_app/takvim.json` dosyasına yazılır. `XDG_DATA_HOME` ayarlıysa uygulama o dizini kullanır. Android ve iOS'ta dosya uygulamanın özel veri dizininde tutulur.
+
+- **Veri → Dışa aktar** ile planın tamamını `takvim-YYYY-MM-DD.json` olarak kaydet.
+- **Veri → İçe aktar** ile JSON dosyasını seç. Onayladığında cihazdaki planın tamamı seçtiğin dosyayla değiştirilir. İstersen önce mevcut planını dışa aktarabilirsin.
+
+Linux masaüstünde hatırlatmalar uygulama açıkken gelir (Linux bildirim sistemi zamanlanmış bildirim desteklemiyor, bu yüzden uygulama içi zamanlayıcı kullanılıyor).
+
+### Eski PostgreSQL planını taşıma
+
+Mevcut veritabanı çalışırken aşağıdaki komutu çalıştır. Bağlantı ayarların tablodaki varsayılandan farklıysa önce `DATABASE_URL` değişkenini ayarla.
+
+```bash
+cd server
+dart pub get
+dart run bin/export_snapshot.dart takvim-eski.json
+```
+
+Çıktı yolu vermezsen JSON standart çıktıya yazılır. Uygulamada **Veri → İçe aktar** ile `takvim-eski.json` dosyasını seç.
+
+### İsteğe bağlı sunucu
+
+REST API ileride senkronizasyon desteği için repoda duruyor. Yalnızca API'yi ayrıca çalıştırmak istersen PostgreSQL 15+ kur.
 
 Konteynerle (sudo gerekmez):
 
@@ -48,8 +82,6 @@ sudo -u postgres psql -c "CREATE USER takvim WITH PASSWORD 'takvim';" -c "CREATE
 
 Tablolar sunucu her açıldığında kendiliğinden oluşturulur (`CREATE TABLE IF NOT EXISTS`).
 
-### 2. Backend
-
 ```bash
 cd server
 dart pub get
@@ -58,26 +90,8 @@ dart run bin/server.dart        # http://localhost:8080
 dart test                       # birim + API testleri (veritabanı gerektirmez)
 ```
 
-| Ortam değişkeni | Varsayılan |
-|---|---|
-| `DATABASE_URL` | `postgresql://takvim:takvim@localhost:5432/calendar?sslmode=disable` |
-| `PORT` | `8080` |
-
-### 3. Uygulama (masaüstü + mobil)
-
-```bash
-cd app
-flutter pub get
-flutter test
-flutter run -d linux                                           # masaüstü, sunucu: http://localhost:8080
-flutter run --dart-define=API_URL=http://10.0.2.2:8080        # Android emülatörü
-flutter run --dart-define=API_URL=http://192.168.1.20:8080    # gerçek telefon: bilgisayarın yerel IP'si
-```
-
-`API_URL` verilmezse masaüstü `localhost:8080`'e, Android `10.0.2.2:8080`'e bağlanır.
-Emülatör için `10.0.2.2` bilgisayarın `localhost`'udur. Gerçek telefonda bilgisayarın ağdaki IP'sini kullan;
-sunucu `0.0.0.0` üzerinde dinlediği için aynı Wi-Fi'daki telefon erişebilir.
-Android'de derlemek için Android Studio / Android SDK kurulu olmalı (`flutter doctor`).
-
-
-Linux masaüstünde hatırlatmalar uygulama açıkken gelir (Linux bildirim sistemi zamanlanmış bildirim desteklemiyor, bu yüzden uygulama içi zamanlayıcı kullanılıyor).
+| Ortam değişkeni | Varsayılan | Açıklama |
+|---|---|---|
+| `DATABASE_URL` | `postgresql://takvim:takvim@localhost:5432/calendar?sslmode=disable` | |
+| `PORT` | `8080` | |
+| `HOST` | `127.0.0.1` | 0.0.0.0 verilirse ağdaki herkes erişebilir; kimlik doğrulama yok. |

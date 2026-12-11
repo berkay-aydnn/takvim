@@ -7,6 +7,7 @@ environment:
   sdk: ^3.9.0
 
 dependencies:
+  takvim_core: {path: ../core}
   postgres: ^3.5.0
   shelf: ^1.4.2
   shelf_router: ^1.1.4

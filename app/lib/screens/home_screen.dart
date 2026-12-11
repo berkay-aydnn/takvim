@@ -1,9 +1,15 @@
+import 'dart:convert';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:takvim_core/takvim_core.dart' show SnapshotFormatException;
 
 import '../models/calendar_layer.dart';
 import '../models/occurrence.dart';
 import '../services/api_exceptions.dart';
+import '../services/local_calendar_api.dart';
 import '../state/calendar_controller.dart';
 import '../state/theme_controller.dart';
 import '../utils/colors.dart';
@@ -15,6 +21,10 @@ import 'task_form_screen.dart';
 import 'templates_screen.dart';
 
 enum _View { grid, tally }
+
+enum _DataAction { export, import }
+
+enum _ImportChoice { backup, replace }
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, required this.controller, required this.theme});
@@ -32,6 +42,7 @@ class _HomeScreenState extends State<HomeScreen> {
   _View _view = _View.grid;
   late DateTime _tallyWeek = startOfWeek(controller.now);
   TaskTemplate? _stamp;
+  bool _busy = false;
 
   CalendarController get controller => widget.controller;
 
@@ -65,7 +76,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _onTapSlot(DateTime start) {
-    if (controller.calendars.isEmpty) return;
+    if (controller.calendars.isEmpty || _busy) return;
     final stamp = _stamp;
     if (stamp != null) {
       _addFromTemplate(stamp, start);
@@ -74,14 +85,118 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _addFromTemplate(TaskTemplate template, DateTime start) async {
+  Future<void> _guard(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
     try {
-      await controller.addFromTemplate(template, start);
-      _grid.currentState?.reveal(start);
+      await action();
     } catch (e) {
       _showError(e);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
+
+  Future<void> _manageData(LocalCalendarApi api, _DataAction action) => _guard(() async {
+    try {
+      switch (action) {
+        case _DataAction.export:
+          await _exportData(api);
+        case _DataAction.import:
+          await _importData(api);
+      }
+    } on ApiException {
+      rethrow;
+    } catch (_) {
+      throw ApiException(
+        action == _DataAction.export
+            ? 'Takvim dosyası kaydedilemedi.'
+            : 'Takvim dosyası okunamadı veya içe aktarılamadı.',
+      );
+    }
+  });
+
+  Future<bool> _exportData(LocalCalendarApi api) async {
+    final date = DateFormat('yyyy-MM-dd', 'en').format(controller.now);
+    final json = const JsonEncoder.withIndent('  ').convert(api.exportSnapshot());
+    final uri = await FilePicker.saveFile(
+      dialogTitle: 'Takvimi dışa aktar',
+      fileName: 'takvim-$date.json',
+      mimeType: 'application/json',
+      bytes: utf8.encode('$json\n'),
+    );
+    if (uri == null) return false;
+    final path = uri.scheme == 'file' ? uri.toFilePath() : uri.toString();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Kaydedildi: $path')));
+    }
+    return true;
+  }
+
+  Future<void> _importData(LocalCalendarApi api) async {
+    final files = await FilePicker.pickFiles(
+      dialogTitle: 'Takvim dosyasını seç',
+      type: FileType.custom,
+      allowedExtensions: const ['json'],
+    );
+    if (files.isEmpty || !mounted) return;
+    final choice = await showDialog<_ImportChoice>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Takvimi içe aktar'),
+        content: const Text(
+          'Mevcut planın tamamen bu dosyayla değiştirilecek. Önce dışa aktarmak ister misin?',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('İptal')),
+          TextButton(
+            onPressed: () => Navigator.pop(context, _ImportChoice.backup),
+            child: const Text('Dışa aktar sonra devam'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, _ImportChoice.replace),
+            child: const Text('Değiştir'),
+          ),
+        ],
+      ),
+    );
+    if (choice == null || !mounted) return;
+
+    final String json;
+    try {
+      json = utf8.decode(await files.single.readAsBytes());
+    } on FormatException {
+      throw const ApiException('İçe aktarılamadı. Takvim dosyası UTF-8 biçiminde olmalı.');
+    }
+    if (!mounted) return;
+
+    if (choice == _ImportChoice.backup) {
+      try {
+        if (!await _exportData(api)) return;
+      } catch (_) {
+        throw const ApiException('Takvim dışa aktarılamadı. İçe aktarma iptal edildi.');
+      }
+    }
+    if (!mounted) return;
+
+    try {
+      await api.importSnapshot(json);
+    } on SnapshotFormatException catch (error) {
+      throw ApiException('İçe aktarılamadı. ${error.message}');
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _stamp = null;
+      controller.hiddenCalendarIds.clear();
+    });
+    await controller.start();
+  }
+
+  Future<void> _addFromTemplate(TaskTemplate template, DateTime start) => _guard(() async {
+    await controller.addFromTemplate(template, start);
+    _grid.currentState?.reveal(start);
+  });
 
   void _addAtDefaultTime(TaskTemplate template) {
     final parts = template.defaultStartTime!.split(':');
@@ -92,13 +207,8 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Future<void> _move(Occurrence occurrence, DateTime newStart) async {
-    try {
-      await controller.moveOccurrence(occurrence, newStart);
-    } catch (e) {
-      _showError(e);
-      return;
-    }
+  Future<void> _move(Occurrence occurrence, DateTime newStart) => _guard(() async {
+    await controller.moveOccurrence(occurrence, newStart);
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -107,16 +217,19 @@ class _HomeScreenState extends State<HomeScreen> {
           content: Text(
             '${occurrence.title} → ${formatWeekdayShort(newStart)} ${formatTime(newStart)}',
           ),
+          persist: false,
+          duration: const Duration(seconds: 5),
           action: SnackBarAction(
             label: 'Geri al',
             onPressed: () =>
-                controller.moveOccurrence(occurrence, occurrence.startAt).catchError(_showError),
+                _guard(() => controller.moveOccurrence(occurrence, occurrence.startAt)),
           ),
         ),
       );
-  }
+  });
 
   Future<void> _showDetail(Occurrence occurrence) async {
+    if (_busy) return;
     final action = await showModalBottomSheet<OccurrenceAction>(
       context: context,
       isScrollControlled: true,
@@ -135,6 +248,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _openTemplates() async {
+    if (_busy) return;
     await Navigator.of(context)
         .push(MaterialPageRoute<void>(builder: (_) => TemplatesScreen(controller: controller)));
     final stamp = _stamp;
@@ -184,6 +298,7 @@ class _HomeScreenState extends State<HomeScreen> {
       listenable: controller,
       builder: (context, _) {
         final isGrid = _view == _View.grid;
+        final api = controller.api;
         return CallbackShortcuts(
           bindings: {
             const SingleActivator(LogicalKeyboardKey.escape): () {
@@ -218,8 +333,19 @@ class _HomeScreenState extends State<HomeScreen> {
                   IconButton(
                     tooltip: 'Şablonlarım',
                     icon: const Icon(Icons.bookmarks_outlined),
-                    onPressed: controller.calendars.isEmpty ? null : _openTemplates,
+                    onPressed: _busy || controller.calendars.isEmpty ? null : _openTemplates,
                   ),
+                  if (api is LocalCalendarApi)
+                    PopupMenuButton<_DataAction>(
+                      tooltip: 'Veri',
+                      icon: const Icon(Icons.import_export),
+                      enabled: !_busy,
+                      onSelected: (action) => _manageData(api, action),
+                      itemBuilder: (context) => const [
+                        PopupMenuItem(value: _DataAction.export, child: Text('Dışa aktar')),
+                        PopupMenuItem(value: _DataAction.import, child: Text('İçe aktar')),
+                      ],
+                    ),
                   PopupMenuButton<AppTheme>(
                     tooltip: 'Tema',
                     icon: const Icon(Icons.palette_outlined),
@@ -238,7 +364,9 @@ class _HomeScreenState extends State<HomeScreen> {
               floatingActionButton: isGrid
                   ? FloatingActionButton(
                       tooltip: 'Görev ekle',
-                      onPressed: controller.calendars.isEmpty ? null : _createAtNextHour,
+                      onPressed: _busy || controller.calendars.isEmpty
+                          ? null
+                          : _createAtNextHour,
                       child: const Icon(Icons.add),
                     )
                   : null,
@@ -294,19 +422,22 @@ class _HomeScreenState extends State<HomeScreen> {
                           child: IndexedStack(
                             index: _view.index,
                             children: [
-                              TimeGrid(
-                                key: _grid,
-                                controller: controller,
-                                active: isGrid,
-                                stampTemplate: _stamp,
-                                onTapOccurrence: _showDetail,
-                                onTapSlot: _onTapSlot,
-                                onMoveOccurrence: _move,
-                                onFirstDayChanged: (day) {
-                                  if (_firstDay == null || !isSameDay(day, _firstDay!)) {
-                                    setState(() => _firstDay = day);
-                                  }
-                                },
+                              AbsorbPointer(
+                                absorbing: _busy,
+                                child: TimeGrid(
+                                  key: _grid,
+                                  controller: controller,
+                                  active: isGrid,
+                                  stampTemplate: _stamp,
+                                  onTapOccurrence: _showDetail,
+                                  onTapSlot: _onTapSlot,
+                                  onMoveOccurrence: _move,
+                                  onFirstDayChanged: (day) {
+                                    if (_firstDay == null || !isSameDay(day, _firstDay!)) {
+                                      setState(() => _firstDay = day);
+                                    }
+                                  },
+                                ),
                               ),
                               TallyView(
                                 controller: controller,

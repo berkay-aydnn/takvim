@@ -223,7 +223,7 @@ class TaskValidator {
         errors['recurrence'] = 'Haftalık tekrarda en az bir gün seçilmeli';
         return null;
       }
-      byWeekday = LocalDate.weekdayCodes.where(rawWeekdays.contains).toList();
+      byWeekday = List.unmodifiable(LocalDate.weekdayCodes.where(rawWeekdays.contains));
     }
 
     LocalDate? until;
