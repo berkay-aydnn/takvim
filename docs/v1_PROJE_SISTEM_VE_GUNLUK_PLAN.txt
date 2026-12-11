@@ -1,0 +1,371 @@
+================================================================================
+TAKVİM VE GÖREV YÖNETİMİ PROJESİ — SİSTEM MİMARİSİ VE GÜNLÜK GELİŞTİRME PLANI
+================================================================================
+Geliştirici : Berkay
+Mimari Karar: İlk Sürüm (v0.1.0 -> v1.0.0) Full Client-Based (Tarayıcı Tabanlı)
+              İkinci Aşama (v2.0.0 - Opsiyonel) Express API + PostgreSQL
+
+--------------------------------------------------------------------------------
+BÖLÜM 1: SİSTEMİN TAMAMI (GENEL MİMARİ VE TEKNOLOJİ ÖZETİ)
+--------------------------------------------------------------------------------
+
+1.1. Teknoloji Yığını (Tech Stack)
+----------------------------------
+- Arayüz (Frontend)  : Vue 3 (<script setup> / Composition API) + Vite
+- Kalıcı Veri (Faz 1): IndexedDB (Tarayıcı içi NoSQL veritabanı)
+- Mobil & Offline    : PWA (manifest + Service Worker) + Uygulama içi widget paneli
+- Bildirimler        : Browser Notification API + Uygulama içi yaklaşan görevler
+- Sürüm Kontrolü     : Git (her günün / adımın sonunda anlamlı commit)
+- Faz 2 (Opsiyonel)  : Express REST API + PostgreSQL + Auth + Cihaz Senkronizasyonu
+
+1.2. Klasör Yapısı ve Katman Sorumlulukları
+-------------------------------------------
+Calender/
+├── index.html                  -> Tek sayfa uygulamanın (SPA) giriş HTML'i
+├── package.json                -> Bağımlılıklar ve npm script'leri (dev, build)
+├── vite.config.js              -> Vite ve PWA eklenti ayarları
+├── public/                     -> Statik dosyalar (PWA ikonları, manifest vb.)
+└── src/
+    ├── main.js                 -> Vue uygulamasını DOM'a bağlayan giriş noktası
+    ├── App.vue                 -> Ana kabuk (üst bar, görünüm seçici, layout)
+    ├── components/             -> Tekrar kullanılabilir küçük UI parçaları
+    │                              (TaskCard, TaskForm, UpcomingWidget, Modal vb.)
+    ├── views/                  -> Sayfa / büyük ekran görünümleri
+    │                              (DayView, WeekView, MonthView, SettingsView)
+    ├── services/               -> İş mantığı ve dış dünya ile konuşan servisler
+    │                              (taskService, recurrenceService, notificationService)
+    └── db/                     -> Sadece IndexedDB bağlantı, şema ve ham CRUD işlemleri
+                                   (indexedDb.js, taskStore.js)
+
+Neden Bu Katmanlı Yapı?
+- components/ ve views/ sadece veriyi gösterir ve kullanıcı etkileşimini alır;
+  doğrudan IndexedDB kodu yazılmaz.
+- services/ katmanı adaptör görevi görür. İleride Faz 2'ye (Express + PostgreSQL)
+  geçmek istersen arayüzü bozmadan sadece services/ ve db/ arasındaki veri
+  kaynağını değiştirmen yeterli olur.
+
+1.3. Önerilen Veri Modeli (Task & Recurrence)
+---------------------------------------------
+Ana Görev (Task) Nesnesi:
+- id                   : String (UUID - örn. crypto.randomUUID())
+- title                : String (Görev başlığı - zorunlu)
+- description          : String (Açıklama - opsiyonel)
+- startAt              : String (ISO 8601 tarih/saat - örn. "2026-11-27T09:00:00")
+- endAt                : String (ISO 8601 tarih/saat - örn. "2026-11-27T10:30:00")
+- timezone             : String (Örn. "Europe/Istanbul")
+- status               : String ("todo" | "in_progress" | "done" | "cancelled")
+- priority             : String ("low" | "medium" | "high")
+- category             : String (Örn. "İş", "Kişisel", "Sağlık")
+- recurrenceRule       : Object | null (Tekrar kuralı referansı / özeti)
+- reminderMinutesBefore: Number | null (Örn. 15 -> 15 dk önce hatırlat)
+- createdAt            : String (ISO 8601)
+- updatedAt            : String (ISO 8601)
+
+Önemli Tasarım Kuralı:
+- Tekrar kuralını (RecurrenceRule) ve tekil gün iptallerini/değişikliklerini
+  (RecurrenceException) ana görevden ayrı sakla. Örneğin her Pazartesi olan bir
+  toplantının sadece bir haftasını iptal ettiğinde ana kural bozulmasın, o tarihe
+  ait bir "istisna (exception)" kaydı tutulsun.
+
+1.4. Geliştirme Ortamı (VS Code Eklentileri)
+--------------------------------------------
+- Vue - Official (vue.volar)      : .vue dosyaları için sözdizimi, tamamlama, hata kontrolü
+- ESLint (dbaeumer.vscode-eslint) : Kod yazarken mantık/kural hatalarını yakalar
+- Prettier (esbenp.prettier-vscode): Kodu tek tıkla/kayıtta otomatik hizalar
+- GitLens (eamodio.gitlens)       : Satır bazlı commit geçmişi ve diff görünümü
+- Vite (antfu.vite)               : VS Code içinden dev sunucu ve önizleme (opsiyonel)
+- Auto Rename Tag                 : Açılış HTML etiketini değiştirince kapanışı da günceller
+- Path Intellisense               : import yazarken klasör/dosya yollarını otomatik tamamlar
+
+1.5. Proje Teslim Ölçütleri (v1.0.0 Hedefi)
+-------------------------------------------
+[ ] Kullanıcı görev ekleyip, düzenleyip, silebiliyor.
+[ ] Günlük, haftalık ve aylık takvimde görevler gün/saat bazında doğru yerde görünüyor.
+[ ] Çakışan görevler yan yana veya görsel uyarıyla okunabilir şekilde gösteriliyor.
+[ ] Tekrarlayan planlar beklenen tarihlerde üretiliyor ve tekil günler iptal edilebiliyor.
+[ ] Sayfa yenilenince veya tarayıcı kapanıp açılınca veriler kaybolmuyor (IndexedDB).
+[ ] Mobil ekranda düzgün çalışıyor ve PWA olarak cihaza kurulabiliyor.
+
+
+--------------------------------------------------------------------------------
+BÖLÜM 2: GÜNLÜK GÜNLÜK BÖLÜNMÜŞ VERSİYONLU GELİŞTİRME PLANI
+--------------------------------------------------------------------------------
+Not: Her günün sonunda küçük bir çalışan parça elde edecek ve versiyonu bir adım
+ilerletecek şekilde planlanmıştır.
+
+================================================================================
+HAFTA 1: KURULUM + GÖREV CRUD + KALICI VERİ (v0.1.0 -> v0.2.2)
+================================================================================
+
+[GÜN 1] — v0.1.0 : Proje Kurulumu ve İskelet
+--------------------------------------------
+Hedef: Vite + Vue 3 projesini ayağa kaldırmak ve Git reposunu başlatmak.
+Yapılacaklar:
+[ ] Node.js (v24+) ve npm sürümlerini kontrol et (node -v, npm -v).
+[ ] Calender klasöründe Vite ile Vue 3 şablonunu kur:
+    npm create vite@latest . -- --template vue
+[ ] Bağımlılıkları kur (npm install) ve dev sunucusunu test et (npm run dev).
+[ ] Git reposunu başlat ve ilk commit'i at (git init, git add ., git commit).
+[ ] src/ altında klasörleri oluştur: components/, views/, services/, db/.
+Hatırlatma Notu:
+- Vite, eski Webpack/Vue CLI'ın yerini alan çok hızlı derleyicidir.
+- index.html içindeki <script type="module" src="/src/main.js"> her şeyi başlatır.
+Bitti Kriteri: Tarayıcıda localhost:5173 açılıyor ve klasörler hazır.
+Git Tag/Commit: chore: v0.1.0 vite vue3 kurulumu ve klasor yapisi
+
+[GÜN 2] — v0.1.1 : İlk Boş Günlük Takvim Ekranı
+---------------------------------------------
+Hedef: Vue 3 <script setup> mantığını hatırlamak ve boş günlük çizelgeyi çizmek.
+Yapılacaklar:
+[ ] App.vue içindeki varsayılan Vite örnek kodlarını temizle.
+[ ] views/DayView.vue bileşenini oluştur (00:00 - 23:00 saat satırları).
+[ ] Üstte "Bugün", "Önceki Gün", "Sonraki Gün" butonları ve seçili tarih başlığı ekle.
+[ ] App.vue içinde DayView'ı ekrana bas.
+Hatırlatma Notu:
+- Vue 3'te reaktif değişkenler ref() ile tanımlanır, JS içinde .value ile okunur;
+  <template> içinde .value yazmaya gerek yoktur.
+Bitti Kriteri: Ekranda gün değiştirilebilen boş bir 24 saatlik günlük takvim var.
+Git Tag/Commit: feat: v0.1.1 bos gunluk takvim gorunumu
+
+[GÜN 3] — v0.2.0 : Task Veri Modeli ve Bellek İçi CRUD
+------------------------------------------------------
+Hedef: Önce IndexedDB olmadan, bellek içinde (ref array) görev ekleyip silmek.
+Yapılacaklar:
+[ ] Task veri şemasını belirle (id, title, description, startAt, endAt, timezone,
+    status, priority, category, reminderMinutesBefore, createdAt, updatedAt).
+[ ] components/TaskForm.vue oluştur (başlık, tarih, başlangıç/bitiş saati, öncelik,
+    kategori alanları).
+[ ] components/TaskCard.vue oluştur (görev kartı, tamamlandı kutucuğu, düzenle/sil).
+[ ] Ekleme, düzenleme, silme ve "tamamlandı" durumunu değiştirme akışını bağla.
+Hatırlatma Notu:
+- Bileşenler arası iletişim: Üstten alta "props" (defineProps), alttan üste
+  "event" (defineEmits) ile veri taşınır.
+Bitti Kriteri: Görev eklenip düzenlenebiliyor, silinebiliyor ve tamamlanabiliyor
+(sayfa yenilenince henüz sıfırlanır, bu normal).
+Git Tag/Commit: feat: v0.2.0 gorev veri modeli ve bellek ici CRUD
+
+[GÜN 4] — v0.2.1 : IndexedDB Altyapısının Kurulması
+---------------------------------------------------
+Hedef: Verileri tarayıcı veritabanında kalıcı hale getirecek db/ katmanını yazmak.
+Yapılacaklar:
+[ ] db/indexedDb.js dosyasını yaz: veritabanını açma (indexedDB.open),
+    onupgradeneeded içinde "tasks" object store ve tarih indekslerini tanımlama.
+[ ] db/taskStore.js dosyasını yaz: getAllTasks, addTask, updateTask, deleteTask
+    fonksiyonlarını Promise tabanlı (async/await) olarak hazırla.
+[ ] Tarayıcı DevTools -> Application -> IndexedDB sekmesinden veritabanının
+    oluştuğunu gözlemle.
+Hatırlatma Notu:
+- IndexedDB olay tabanlı (onsuccess, onerror) eski bir API'dir; onu küçük bir
+  Promise sarmalayıcısı (wrapper) içine almak tüm projeyi çok temiz yapar.
+Bitti Kriteri: DevTools'ta veritabanı ve object store görünüyor; konsoldan veya
+basit testle kayıt yazılıp okunabiliyor.
+Git Tag/Commit: feat: v0.2.1 indexeddb baglantisi ve task store
+
+[GÜN 5] — v0.2.2 : Servis Katmanı ve Kalıcı Veri Entegrasyonu
+-------------------------------------------------------------
+Hedef: Arayüzü IndexedDB'ye bağlamak ve Hafta 1'i tamamlamak.
+Yapılacaklar:
+[ ] services/taskService.js oluştur (validasyon: bitiş saati başlangıçtan önce
+    olamaz vb., ardından db/taskStore.js çağrıları).
+[ ] App.vue / DayView açılışında (onMounted) görevleri IndexedDB'den yükle.
+[ ] Ekleme, düzenleme ve silme işlemlerini taskService üzerinden kalıcı yap.
+[ ] Sayfayı yenileyip (F5) görevlerin korunduğunu doğrula.
+Bitti Kriteri: Görevler tarayıcı kapatılıp açılsa bile kaybolmuyor.
+Git Tag/Commit: feat: v0.2.2 kalici gorev yonetimi ve hafta 1 tamamlandi
+
+
+================================================================================
+HAFTA 2: GÜNLÜK / HAFTALIK / AYLIK TAKVİM VE ÇAKIŞMALAR (v0.3.0 -> v0.3.3)
+================================================================================
+
+[GÜN 6] — v0.3.0 : Günlük Saat Çizelgesinde Konumlandırma
+---------------------------------------------------------
+Hedef: Görevleri sadece liste olarak değil, saat çizelgesinde doğru yükseklik
+       ve saat aralığında göstermek.
+Yapılacaklar:
+[ ] Her görevin startAt ve endAt saatine göre dikey konum (top) ve yükseklik
+    (height) hesaplayan yardımcı fonksiyon yaz (ör. 1 saat = 60px -> 1 dk = 1px).
+[ ] Başlangıç ve bitiş saatini görev kartı üzerinde net göster.
+[ ] "Şu anki saat" çizgisini (kırmızı/mavi ince çizgi) günlük takvime ekle.
+Bitti Kriteri: 09:30-11:00 arası bir görev tam 09:30 hizasından başlayıp 11:00'de bitiyor.
+Git Tag/Commit: feat: v0.3.0 gunluk saat cizelgesinde gorev konumlandirma
+
+[GÜN 7] — v0.3.1 : Çakışan Görevlerin Görünür Yapılması
+-------------------------------------------------------
+Hedef: Aynı saate denk gelen iki veya daha fazla görevin üst üste binip
+       kaybolmasını önlemek.
+Yapılacaklar:
+[ ] Aynı gün içindeki görevlerde saat kesişimi (overlap) kontrolü yapan
+    algoritma yaz: (A.start < B.end && B.start < A.end).
+[ ] Çakışan görevleri sütunlara bölerek yan yana (width: %50, %33 vb.) yerleştir.
+[ ] Çakışma varsa küçük bir görsel rozet/uyarı ikonu göster.
+Bitti Kriteri: Aynı saatteki 2-3 görev yan yana okunabilir şekilde görünüyor.
+Git Tag/Commit: feat: v0.3.1 cakisan gorev yerlesimi ve uyari gosterimi
+
+[GÜN 8] — v0.3.2 : Haftalık Takvim Görünümü (WeekView)
+------------------------------------------------------
+Hedef: Pazartesi-Pazar 7 günlük saatli görünümü eklemek.
+Yapılacaklar:
+[ ] views/WeekView.vue oluştur (7 sütun x 24 saat ızgarası).
+[ ] Üst barda "Gün / Hafta / Ay" görünüm değiştirici sekmeleri ekle.
+[ ] Önceki/Sonraki hafta navigasyonunu ve seçili haftanın tarih aralığını göster.
+[ ] Görevleri haftanın ilgili gün sütununa saatine göre yerleştir.
+Bitti Kriteri: Günlük ve Haftalık görünüm arasında geçiş yapılabiliyor.
+Git Tag/Commit: feat: v0.3.2 haftalik takvim gorunumu
+
+[GÜN 9] — v0.3.3 : Aylık Takvim Görünümü (MonthView)
+----------------------------------------------------
+Hedef: Ayın tüm günlerini (6x7 ızgara) ve gün içi görev özetlerini göstermek.
+Yapılacaklar:
+[ ] views/MonthView.vue oluştur (ayın ilk gününün haftanın hangi gününe
+    denk geldiğini hesaplayıp önceki/sonraki aydan taşan günleri doldur).
+[ ] Her gün hücresinde o günün görev başlıklarını (fazlaysa "+2 daha" şeklinde) göster.
+[ ] Aylık görünümde bir güne tıklandığında o günün DayView ekranına geçmesini sağla.
+Bitti Kriteri: Günlük, Haftalık ve Aylık görünümlerin üçü de tam çalışıyor.
+Git Tag/Commit: feat: v0.3.3 aylik takvim gorunumu ve hafta 2 tamamlandi
+
+
+================================================================================
+HAFTA 3: TEKRARLAMA + BİLDİRİM + UYGULAMA İÇİ WİDGET + PWA (v0.4.0 -> v0.5.2)
+================================================================================
+
+[GÜN 10] — v0.4.0 : Tekrarlama Kuralı Modeli ve Günlük/Haftalık Tekrar
+----------------------------------------------------------------------
+Hedef: Tekrarlayan görevlerin veri yapısını ve üretim motorunu kurmak.
+Yapılacaklar:
+[ ] TaskForm'a tekrarlama seçenekleri ekle: Yok, Günlük, Haftalık, Haftanın
+    Seçilen Günleri (Pzt, Çar, Cum vb.), Aylık + Bitiş Tarihi.
+[ ] services/recurrenceService.js yaz: Verilen bir tarih aralığı (ör. görüntülenen
+    hafta/ay) için tekrarlayan görevlerin sanal örneklerini (occurrence) üret.
+[ ] Ana görevi veritabanında tek kayıt olarak tutup takvimde tekrarlarını göster.
+Bitti Kriteri: Haftanın belirli günlerine kurulan görev tüm ilgili günlerde görünüyor.
+Git Tag/Commit: feat: v0.4.0 tekrarlama kurali ve sanal ornek uretimi
+
+[GÜN 11] — v0.4.1 : Tekil Gerçekleşme İptali ve İstisnalar
+---------------------------------------------------------
+Hedef: Tekrarlayan bir seriyi bozmadan sadece tek bir günü iptal edebilmek.
+Yapılacaklar:
+[ ] IndexedDB'ye "exceptions" (istisnalar) store'u ekle (taskId, dateKey, type:
+    "cancelled" | "modified").
+[ ] Tekrarlayan bir görevde silmeye basıldığında kullanıcıya sor:
+    "Sadece bu günü sil" / "Tüm seriyi sil".
+[ ] recurrenceService içinde tarih üretirken iptal edilen tarihleri filtrele.
+Bitti Kriteri: Tekrarlayan bir görevin sadece tek bir günü silinebiliyor.
+Git Tag/Commit: feat: v0.4.1 tekrarlanan gorevlerde tekil gun iptali
+
+[GÜN 12] — v0.4.2 : Saat Dilimi ve Bitiş Tarihi Kenar Testleri
+--------------------------------------------------------------
+Hedef: Tekrarlamada tarih kayması (UTC vs yerel saat) hatalarını önlemek.
+Yapılacaklar:
+[ ] Ayın 31'ine kurulan aylık tekrarların 30 günlü aylarda ve Şubat'ta nasıl
+    davranacağını netleştir ve uygula.
+[ ] Bitiş tarihi (endDate) sınırının dahil olup olmadığını kontrol et.
+[ ] Yerel saat dilimi (timezone) dönüşümlerinde gün kayması olmadığını doğrula.
+Bitti Kriteri: Ay sonu ve bitiş tarihi senaryolarında tarih kayması yaşanmıyor.
+Git Tag/Commit: fix: v0.4.2 tekrarlama saat dilimi ve ay sonu duzeltmeleri
+
+[GÜN 13] — v0.5.0 : Yaklaşan Görevler Paneli (Uygulama İçi Widget)
+------------------------------------------------------------------
+Hedef: Ana ekranda sıradaki görevleri ve kalan süreyi gösteren bir panel yapmak.
+Yapılacaklar:
+[ ] Önümüzdeki 24 saat / 7 gün içindeki yaklaşan görevleri (tekrarlar dahil)
+    hesaplayan fonksiyonu services/ altına ekle.
+[ ] components/UpcomingWidget.vue oluştur (saat, kalan süre, öncelik rengi,
+    hızlı "Tamamla" butonu).
+[ ] Sidebar veya üst/alt panelde sürekli erişilebilir hale getir.
+Bitti Kriteri: Yaklaşan görevler kronolojik sırayla canlı olarak listeleniyor.
+Git Tag/Commit: feat: v0.5.0 yaklasan gorevler uygulama ici widget paneli
+
+[GÜN 14] — v0.5.1 : Tarayıcı Bildirim İzin Akışı ve Hatırlatıcılar
+------------------------------------------------------------------
+Hedef: Görev saatinden X dakika önce tarayıcı bildirimi gösterebilmek.
+Yapılacaklar:
+[ ] services/notificationService.js oluştur: Notification.requestPermission()
+    akışını ve kullanıcıya açıklayıcı izin butonunu ekle.
+[ ] Uygulama açıkken periyodik kontrol (setInterval) ile reminderMinutesBefore
+    süresi gelen görevler için bildirim tetikle (aynı görev için 2 kez atma).
+[ ] İzin reddedilirse uygulama içi toast/uyarı banner'ına düşecek fallback ekle.
+Bitti Kriteri: Hatırlatma zamanı gelen görev için tarayıcı bildirimi çıkıyor.
+Git Tag/Commit: feat: v0.5.1 tarayici bildirim izni ve hatirlatici servisi
+
+[GÜN 15] — v0.5.2 : PWA Kurulumu ve Çevrimdışı (Offline) Çalışma
+----------------------------------------------------------------
+Hedef: Uygulamayı telefona/bilgisayara kurulabilir ve internetsiz açılabilir yapmak.
+Yapılacaklar:
+[ ] vite-plugin-pwa paketini kur ve vite.config.js içinde yapılandır
+    (veya kendi manifest.webmanifest + sw.js dosyanı yazarak öğren).
+[ ] Uygulama adı, tema rengi ve ikonları (192x192, 512x512) tanımla.
+[ ] Production build alıp (npm run build && npm run preview) Chrome DevTools ->
+    Application -> Manifest & Service Workers üzerinden offline testi yap.
+[ ] Telefonda (veya masaüstü Chrome'da) "Uygulamayı Yükle" ile kurulumu test et.
+Not: PWA, native Android/iOS ana ekran widget'ı değildir; uygulama kapalıyken
+her saat garanti bildirim için Faz 2'de Capacitor/native gerekebilir.
+Bitti Kriteri: Uygulama offline iken açılıyor ve IndexedDB verileri görünüyor.
+Git Tag/Commit: feat: v0.5.2 pwa destegi ve cevrimdisi calisma
+
+
+================================================================================
+HAFTA 4: TEST, KENAR DURUMLAR, MOBİL UYUM VE TESLİM (v0.6.0 -> v1.0.0)
+================================================================================
+
+[GÜN 16] — v0.6.0 : Kenar Durumlar (Gece Yarısı, Yaz Saati, Çakışmalar)
+-----------------------------------------------------------------------
+Hedef: Takvim uygulamalarının en çok bozulduğu zor senaryoları çözmek.
+Yapılacaklar:
+[ ] Gece yarısını aşan görevleri test et (ör. 23:00 - 01:30 -> ertesi güne taşma).
+[ ] Çok kısa (15 dk) ve tüm gün süren görevlerin görünümünü iyileştir.
+[ ] CRUD ve tekrarlama fonksiyonları için temel birim testleri (Vitest) veya
+    kapsamlı manuel test senaryosu listesi çalıştır.
+Bitti Kriteri: Gece yarısını geçen ve çakışan görevlerde görsel/mantıksal hata yok.
+Git Tag/Commit: test: v0.6.0 gece yarisi ve cakisma senaryolari duzeltildi
+
+[GÜN 17] — v0.7.0 : Mobil Responsive Tasarım ve Erişilebilirlik
+---------------------------------------------------------------
+Hedef: Küçük telefon ekranlarında rahat kullanım sağlamak.
+Yapılacaklar:
+[ ] Chrome DevTools Device Toolbar (375px / 390px) üzerinden tüm ekranları gez.
+[ ] Haftalık görünümü mobilde yatay kaydırılabilir veya kompakt hale getir.
+[ ] Modal/Form dokunma alanlarını (buton boyutu, klavye açılınca kayma) düzelt.
+Bitti Kriteri: Telefon ekranında yatay taşma olmadan tüm akışlar kullanılabiliyor.
+Git Tag/Commit: style: v0.7.0 mobil responsive iyilestirmeler
+
+[GÜN 18] — v1.0.0 : Production Build, README ve İlk Sürüm Teslimi
+-----------------------------------------------------------------
+Hedef: Temiz bir v1.0.0 yayınına hazır hale getirmek.
+Yapılacaklar:
+[ ] Gereksiz console.log ve kullanılmayan kodları temizle.
+[ ] npm run build ile hatasız production çıktısı al.
+[ ] README.md dosyasını yaz (proje özeti, ekran/özellikler, kurulum komutları,
+    klasör yapısı ve bilinen PWA/bildirim sınırları).
+[ ] Final commit ve v1.0.0 etiketi (git tag v1.0.0).
+Bitti Kriteri: Tüm teslim ölçütleri işaretli ve proje sıfırdan kurulup çalışıyor.
+Git Tag/Commit: release: v1.0.0 ilk surum (full client-based)
+
+
+================================================================================
+OPSİYONEL FAZ 2: ORTAK BACKEND VE SENKRONİZASYON (v2.0.0 - 4 ila 7 Gün)
+================================================================================
+Not: Sadece cihazlar arası senkronizasyon ve ortak kullanıcı hesabı gerektiğinde
+başlanır. İstemci (frontend) arayüzü aynı kalır.
+
+[GÜN 19] — v1.1.0 : Express REST API İskeleti (server/)
+[ ] Proje içinde server/ klasörü aç, Express kur ve temel sunucuyu başlat.
+[ ] Sağlık kontrolü (GET /health) ve CORS ayarlarını yap.
+
+[GÜN 20] — v1.2.0 : PostgreSQL Veri Modeli ve Bağlantısı
+[ ] Task ve RecurrenceException tablolarını PostgreSQL'de tanımla.
+[ ] Veritabanı bağlantı havuzu ve migration/şema dosyasını hazırla.
+
+[GÜN 21] — v1.3.0 : Task CRUD Endpoint'leri
+[ ] GET /tasks, POST /tasks, PATCH /tasks/:id, DELETE /tasks/:id yaz.
+[ ] Girdi doğrulama (validation) ve standart hata yanıtlarını ekle.
+
+[GÜN 22] — v1.4.0 : İstemcide Veri Kaynağı Adaptörü
+[ ] Frontend'deki services/taskService.js içine "local (IndexedDB)" veya
+    "remote (REST API)" adaptör seçimi ekle; offline-first mantığını kur.
+
+[GÜN 23] — v2.0.0 : Kullanıcı Girişi (Auth) ve Cihaz Senkronizasyonu
+[ ] Kayıt / Giriş (JWT veya session) ekle.
+[ ] Kullanıcıya özel görevleri çekme ve cihazlar arası senkronizasyon testleri.
+
+================================================================================
