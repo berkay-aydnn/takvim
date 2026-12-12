@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.berkay.takvim_mobile"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
