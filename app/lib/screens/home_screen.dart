@@ -430,20 +430,21 @@ class _HomeScreenState extends State<HomeScreen> {
                             tooltip: 'Uzaklaştır',
                             visualDensity: VisualDensity.compact,
                             icon: const Icon(Icons.zoom_out, size: 20),
-                            onPressed: _zoom <= minHourHeight / hourHeight + 0.01
+                            onPressed: _zoom <= 0.01
                                 ? null
                                 : () => _grid.currentState?.zoomOut(),
                           ),
-                          if ((_zoom - 1.0).abs() > 0.01)
+                          if (_zoom <= 0.01 || (_zoom - 1.0).abs() > 0.01)
                             Tooltip(
-                              message: 'Varsayılan yakınlaştırmaya dön',
+                              message: 'Varsayılan görünüme dön',
                               child: InkWell(
                                 borderRadius: BorderRadius.circular(12),
                                 onTap: () => _grid.currentState?.resetZoom(),
                                 child: Padding(
                                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
                                   child: Text(
-                                    '${(_zoom * 100).round()}%',
+                                    _grid.currentState?.zoomLabel ??
+                                        (_zoom <= 0.01 ? 'Ay' : '${(_zoom * 100).round()}%'),
                                     style: Theme.of(context).textTheme.labelSmall,
                                   ),
                                 ),
@@ -453,7 +454,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             tooltip: 'Yakınlaştır',
                             visualDensity: VisualDensity.compact,
                             icon: const Icon(Icons.zoom_in, size: 20),
-                            onPressed: _zoom >= maxHourHeight / hourHeight - 0.01
+                            onPressed: _zoom >= maxZoom - 0.01
                                 ? null
                                 : () => _grid.currentState?.zoomIn(),
                           ),

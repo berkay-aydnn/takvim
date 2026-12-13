@@ -13,7 +13,11 @@ import '../utils/dates.dart';
 const hourHeight = 48.0;
 const minHourHeight = 24.0;
 const maxHourHeight = 120.0;
-const _zoomStep = 12.0;
+const minGridZoom = 0.5;
+const maxZoom = 2.5;
+const _monthEnterThreshold = 0.42;
+const _zoomStep = 0.25;
+const _monthBasePage = 1200;
 const _timeColumnWidth = 56.0;
 const _headerHeight = 60.0;
 
@@ -49,9 +53,14 @@ class TimeGridState extends State<TimeGrid> {
   final _bodyViewportKey = GlobalKey();
   ScrollController? _body;
   ScrollController? _header;
+  PageController? _monthPages;
+  double _zoom = 1.0;
   double _hourHeight = hourHeight;
   double _columnWidth = 0;
+  int _baseVisibleDays = 7;
   int _visibleDays = 7;
+  bool _isMonthMode = false;
+  late DateTime _monthDate = DateTime(_anchor.year, _anchor.month, 1);
   int? _firstIndex;
   Timer? _clock;
   Timer? _autoScrollTimer;
@@ -63,13 +72,22 @@ class TimeGridState extends State<TimeGrid> {
   double _lastFeedbackLocalDy = 0;
   final _activePointers = <int, Offset>{};
   double? _pinchStartDistance;
-  double? _pinchStartHourHeight;
+  double? _pinchStartZoom;
   double? _pinchAnchorHours;
+  DateTime? _pinchAnchorDay;
+  double _pinchAnchorFraction = 0.5;
+  bool _pinchStartMonthMode = false;
+  bool _pinchTransitioned = false;
   double? _pendingScrollOffset;
 
-  DateTime get firstVisibleDay => _dayAt(_firstIndex ?? 0);
+  DateTime get firstVisibleDay => _isMonthMode ? _monthDate : _dayAt(_firstIndex ?? 0);
   double get currentHourHeight => _hourHeight;
-  double get zoomLevel => _hourHeight / hourHeight;
+  double get zoomLevel => _isMonthMode ? 0.0 : _zoom;
+  bool get isMonthMode => _isMonthMode;
+  int get visibleDays => _visibleDays;
+  bool get canZoomIn => _isMonthMode || _zoom < maxZoom - 0.01;
+  bool get canZoomOut => !_isMonthMode;
+  String get zoomLabel => _isMonthMode ? 'Ay' : '$_visibleDays gün';
   bool get _isPinching => _pinchStartDistance != null;
 
   @override
@@ -101,6 +119,7 @@ class TimeGridState extends State<TimeGrid> {
     _vertical.dispose();
     _body?.dispose();
     _header?.dispose();
+    _monthPages?.dispose();
     super.dispose();
   }
 
@@ -116,13 +135,30 @@ class TimeGridState extends State<TimeGrid> {
     return b.difference(a).inDays;
   }
 
+  DateTime _monthForPage(int page) => DateTime(_anchor.year, _anchor.month + (page - _monthBasePage), 1);
+
+  int _pageForMonth(DateTime month) =>
+      _monthBasePage + (month.year - _anchor.year) * 12 + (month.month - _anchor.month);
+
+  int _computeVisibleDays(int baseDays, double zoom) {
+    if ((zoom - 1.0).abs() < 0.01) return baseDays;
+    if (zoom > 1.0) {
+      final t = ((zoom - 1.0) / (maxZoom - 1.0)).clamp(0.0, 1.0);
+      final curved = 1 - (1 - t) * (1 - t);
+      return (baseDays - (baseDays - 1) * curved).round().clamp(1, baseDays);
+    }
+    final t = ((1.0 - zoom) / (1.0 - minGridZoom)).clamp(0.0, 1.0);
+    final maxDays = baseDays < 7 ? 7 : 14;
+    return (baseDays + (maxDays - baseDays) * t).round().clamp(baseDays, maxDays);
+  }
+
   int _homeIndex() {
     final today = widget.controller.now;
     return _indexOf(_visibleDays == 7 ? startOfWeek(today) : today);
   }
 
   void _configure(double width, int visibleDays) {
-    if (width == _columnWidth && visibleDays == _visibleDays && _body != null) return;
+    if ((width - _columnWidth).abs() < 0.01 && visibleDays == _visibleDays && _body != null) return;
     _columnWidth = width;
     _visibleDays = visibleDays;
     _firstIndex ??= _homeIndex();
@@ -132,15 +168,19 @@ class TimeGridState extends State<TimeGrid> {
       _header = ScrollController(initialScrollOffset: offset);
     } else {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_body!.hasClients) _body!.jumpTo(_firstIndex! * _columnWidth);
+        if (!mounted) return;
+        final target = (_firstIndex ?? 0) * _columnWidth;
+        if (_body!.hasClients) _body!.jumpTo(target);
+        if (_header!.hasClients) _header!.jumpTo(target);
       });
     }
     WidgetsBinding.instance.addPostFrameCallback((_) => _report());
   }
 
   void _onBodyScroll() {
-    final body = _body!;
-    if (_header!.hasClients) _header!.jumpTo(body.offset);
+    final body = _body;
+    if (body == null || _columnWidth <= 0) return;
+    if (_header != null && _header!.hasClients) _header!.jumpTo(body.offset);
     final index = (body.offset / _columnWidth).round();
     if (index != _firstIndex) {
       _firstIndex = index;
@@ -150,6 +190,15 @@ class TimeGridState extends State<TimeGrid> {
 
   void _report() {
     if (!mounted || !widget.active) return;
+    if (_isMonthMode) {
+      widget.onFirstDayChanged(_monthDate);
+      final gridStart = startOfWeek(_monthDate);
+      final nextMonth = DateTime(_monthDate.year, _monthDate.month + 1, 1);
+      final lastDay = addDays(nextMonth, -1);
+      final gridEnd = addDays(startOfWeek(lastDay), 7);
+      widget.controller.showRange(gridStart, gridEnd);
+      return;
+    }
     final first = firstVisibleDay;
     widget.onFirstDayChanged(first);
     widget.controller.showRange(first, addDays(first, _visibleDays));
@@ -165,19 +214,135 @@ class TimeGridState extends State<TimeGrid> {
     );
   }
 
-  void stepPage(int direction) => _animateToIndex((_firstIndex ?? 0) + direction * _visibleDays);
+  void stepPage(int direction) {
+    if (_isMonthMode) {
+      final nextMonth = DateTime(_monthDate.year, _monthDate.month + direction, 1);
+      final page = _pageForMonth(nextMonth);
+      final pages = _monthPages;
+      if (pages != null && pages.hasClients) {
+        pages.animateToPage(
+          page,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic,
+        );
+      } else {
+        setState(() => _monthDate = nextMonth);
+        WidgetsBinding.instance.addPostFrameCallback((_) => _report());
+      }
+      return;
+    }
+    _animateToIndex((_firstIndex ?? 0) + direction * _visibleDays);
+  }
 
-  void goToToday() => _animateToIndex(_homeIndex());
+  void goToToday() {
+    if (_isMonthMode) {
+      final today = widget.controller.now;
+      final targetMonth = DateTime(today.year, today.month, 1);
+      final page = _pageForMonth(targetMonth);
+      final pages = _monthPages;
+      if (pages != null && pages.hasClients) {
+        pages.animateToPage(
+          page,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic,
+        );
+      } else {
+        setState(() => _monthDate = targetMonth);
+        WidgetsBinding.instance.addPostFrameCallback((_) => _report());
+      }
+      return;
+    }
+    _animateToIndex(_homeIndex());
+  }
 
-  void zoomIn() => setHourHeight(_hourHeight + _zoomStep);
+  void zoomIn() {
+    if (_isMonthMode) {
+      _exitMonthMode(targetZoom: minGridZoom);
+      return;
+    }
+    setZoom(_zoom + _zoomStep);
+  }
 
-  void zoomOut() => setHourHeight(_hourHeight - _zoomStep);
+  void zoomOut() {
+    if (_isMonthMode) return;
+    if (_zoom <= minGridZoom + 0.01) {
+      _enterMonthMode();
+      return;
+    }
+    setZoom(_zoom - _zoomStep);
+  }
 
-  void resetZoom() => setHourHeight(hourHeight);
+  void resetZoom() {
+    if (_isMonthMode) {
+      _exitMonthMode(targetZoom: 1.0);
+      return;
+    }
+    setZoom(1.0);
+  }
 
   void setHourHeight(double target, {double? focalLocalY, double? anchorHours}) {
-    final next = target.clamp(minHourHeight, maxHourHeight);
-    if ((next - _hourHeight).abs() < 0.05) return;
+    setZoom(target / hourHeight, focalLocalY: focalLocalY, anchorHours: anchorHours);
+  }
+
+  void _enterMonthMode({DateTime? focusDay}) {
+    if (_isMonthMode) return;
+    final focus = focusDay ?? _dayAt((_firstIndex ?? 0) + _visibleDays ~/ 2);
+    final month = DateTime(focus.year, focus.month, 1);
+    _monthPages?.dispose();
+    _monthPages = PageController(initialPage: _pageForMonth(month));
+    setState(() {
+      _isMonthMode = true;
+      _monthDate = month;
+    });
+    widget.onZoomChanged?.call(0.0);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _report());
+  }
+
+  void _exitMonthMode({DateTime? focusDay, double targetZoom = 1.0}) {
+    if (!_isMonthMode) return;
+    final clampedZoom = targetZoom.clamp(minGridZoom, maxZoom);
+    final nextHourHeight = (hourHeight * clampedZoom).clamp(minHourHeight, maxHourHeight);
+    final nextVisibleDays = _computeVisibleDays(_baseVisibleDays, clampedZoom);
+    final now = widget.controller.now;
+    final fallbackFocus = (_monthDate.year == now.year && _monthDate.month == now.month)
+        ? startOfDay(now)
+        : _monthDate;
+    final focus = focusDay ?? fallbackFocus;
+    final nextFirstIndex = nextVisibleDays == 7
+        ? _indexOf(startOfWeek(focus))
+        : _indexOf(focus);
+
+    _body?.dispose();
+    _header?.dispose();
+    _body = null;
+    _header = null;
+
+    setState(() {
+      _isMonthMode = false;
+      _zoom = clampedZoom;
+      _hourHeight = nextHourHeight;
+      _visibleDays = nextVisibleDays;
+      _firstIndex = nextFirstIndex;
+    });
+    widget.onZoomChanged?.call(zoomLevel);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _report());
+  }
+
+  void setZoom(
+    double targetZoom, {
+    double? focalLocalY,
+    double? anchorHours,
+    DateTime? anchorDay,
+    double? anchorFraction,
+  }) {
+    final nextZoom = targetZoom.clamp(minGridZoom, maxZoom);
+    final nextHourHeight = (hourHeight * nextZoom).clamp(minHourHeight, maxHourHeight);
+    final nextVisibleDays = _computeVisibleDays(_baseVisibleDays, nextZoom);
+    if (!_isMonthMode &&
+        (nextZoom - _zoom).abs() < 0.005 &&
+        nextVisibleDays == _visibleDays) {
+      return;
+    }
 
     final box = _bodyViewportKey.currentContext?.findRenderObject() as RenderBox?;
     final viewportHeight = (box != null && box.hasSize) ? box.size.height : 0.0;
@@ -187,10 +352,29 @@ class TimeGridState extends State<TimeGrid> {
     );
     final currentOffset = _vertical.hasClients ? _vertical.offset : 0.0;
     final hours = anchorHours ?? (currentOffset + focalY) / _hourHeight;
-    final maxScroll = (24 * next - viewportHeight).clamp(0.0, double.infinity);
-    final nextOffset = (hours * next - focalY).clamp(0.0, maxScroll);
+    final maxScroll = (24 * nextHourHeight - viewportHeight).clamp(0.0, double.infinity);
+    final nextOffset = (hours * nextHourHeight - focalY).clamp(0.0, maxScroll);
 
-    setState(() => _hourHeight = next);
+    int? nextFirstIndex = _firstIndex;
+    if (nextVisibleDays != _visibleDays) {
+      if (anchorDay != null && anchorFraction != null) {
+        nextFirstIndex = _indexOf(anchorDay) - (anchorFraction * nextVisibleDays).floor();
+      } else {
+        final centerIndex = (_firstIndex ?? 0) + _visibleDays ~/ 2;
+        if (nextVisibleDays == 7 && (nextZoom - 1.0).abs() < 0.01) {
+          nextFirstIndex = _indexOf(startOfWeek(_dayAt(centerIndex)));
+        } else {
+          nextFirstIndex = centerIndex - nextVisibleDays ~/ 2;
+        }
+      }
+    }
+
+    setState(() {
+      _zoom = nextZoom;
+      _hourHeight = nextHourHeight;
+      _visibleDays = nextVisibleDays;
+      _firstIndex = nextFirstIndex;
+    });
     widget.onZoomChanged?.call(zoomLevel);
 
     _pendingScrollOffset = nextOffset;
@@ -209,6 +393,12 @@ class TimeGridState extends State<TimeGrid> {
     return box.globalToLocal(globalPos).dy.clamp(0.0, box.size.height);
   }
 
+  double _viewportLocalX(Offset globalPos) {
+    final box = _bodyViewportKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return 0;
+    return box.globalToLocal(globalPos).dx.clamp(0.0, box.size.width);
+  }
+
   void _onPointerDown(PointerDownEvent event) {
     _activePointers[event.pointer] = event.position;
     if (_activePointers.length == 2 && !_isPinching) {
@@ -216,12 +406,28 @@ class TimeGridState extends State<TimeGrid> {
       final points = _activePointers.values.toList(growable: false);
       final distance = (points[0] - points[1]).distance;
       final focal = (points[0] + points[1]) / 2;
+      if (_isMonthMode) {
+        setState(() {
+          _pinchStartDistance = distance < 10 ? 10 : distance;
+          _pinchStartMonthMode = true;
+          _pinchTransitioned = false;
+        });
+        return;
+      }
       final focalLocalY = _viewportLocalY(focal);
+      final focalLocalX = _viewportLocalX(focal);
       final currentOffset = _vertical.hasClients ? _vertical.offset : 0.0;
+      final gridWidth = (_columnWidth * _visibleDays).clamp(1.0, double.infinity);
+      final fraction = ((focalLocalX - _timeColumnWidth) / gridWidth).clamp(0.0, 0.999);
+      final anchorDayIndex = (_firstIndex ?? 0) + (fraction * _visibleDays).floor();
       setState(() {
         _pinchStartDistance = distance < 10 ? 10 : distance;
-        _pinchStartHourHeight = _hourHeight;
+        _pinchStartZoom = _zoom;
         _pinchAnchorHours = (currentOffset + focalLocalY) / _hourHeight;
+        _pinchAnchorDay = _dayAt(anchorDayIndex);
+        _pinchAnchorFraction = fraction;
+        _pinchStartMonthMode = false;
+        _pinchTransitioned = false;
       });
     }
   }
@@ -230,7 +436,16 @@ class TimeGridState extends State<TimeGrid> {
     if (event is PointerScaleEvent) {
       GestureBinding.instance.pointerSignalResolver.register(event, (_) {
         if (!mounted) return;
-        setHourHeight(_hourHeight * event.scale, focalLocalY: _viewportLocalY(event.position));
+        if (_isMonthMode) {
+          if (event.scale > 1.05) _exitMonthMode(targetZoom: minGridZoom);
+          return;
+        }
+        final target = _zoom * event.scale;
+        if (target <= _monthEnterThreshold) {
+          _enterMonthMode();
+        } else {
+          setZoom(target, focalLocalY: _viewportLocalY(event.position));
+        }
       });
       return;
     }
@@ -239,13 +454,39 @@ class TimeGridState extends State<TimeGrid> {
         event.scrollDelta.dy != 0) {
       GestureBinding.instance.pointerSignalResolver.register(event, (_) {
         if (!mounted) return;
-        final factor = event.scrollDelta.dy < 0 ? 1.15 : 1 / 1.15;
-        setHourHeight(_hourHeight * factor, focalLocalY: _viewportLocalY(event.position));
+        final zoomingIn = event.scrollDelta.dy < 0;
+        if (_isMonthMode) {
+          if (zoomingIn) _exitMonthMode(targetZoom: minGridZoom);
+          return;
+        }
+        final factor = zoomingIn ? 1.15 : 1 / 1.15;
+        final target = _zoom * factor;
+        if (!zoomingIn && (_zoom <= minGridZoom + 0.01 || target <= _monthEnterThreshold)) {
+          _enterMonthMode();
+        } else {
+          setZoom(target, focalLocalY: _viewportLocalY(event.position));
+        }
       });
     }
   }
 
   void reveal(DateTime day) {
+    if (_isMonthMode) {
+      final targetMonth = DateTime(day.year, day.month, 1);
+      final page = _pageForMonth(targetMonth);
+      final pages = _monthPages;
+      if (pages != null && pages.hasClients) {
+        pages.animateToPage(
+          page,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic,
+        );
+      } else {
+        setState(() => _monthDate = targetMonth);
+        WidgetsBinding.instance.addPostFrameCallback((_) => _report());
+      }
+      return;
+    }
     final index = _indexOf(day);
     final first = _firstIndex ?? 0;
     if (index >= first && index < first + _visibleDays) return;
@@ -391,10 +632,26 @@ class TimeGridState extends State<TimeGrid> {
       final distance = (points[0] - points[1]).distance;
       final focal = (points[0] + points[1]) / 2;
       final scale = distance / _pinchStartDistance!;
-      setHourHeight(
-        _pinchStartHourHeight! * scale,
+      if (_pinchStartMonthMode) {
+        if (!_pinchTransitioned && scale >= 1.22) {
+          _pinchTransitioned = true;
+          _exitMonthMode(targetZoom: minGridZoom);
+        }
+        return;
+      }
+      if (_pinchTransitioned) return;
+      final rawZoom = (_pinchStartZoom ?? _zoom) * scale;
+      if (rawZoom <= _monthEnterThreshold) {
+        _pinchTransitioned = true;
+        _enterMonthMode(focusDay: _pinchAnchorDay);
+        return;
+      }
+      setZoom(
+        rawZoom,
         focalLocalY: _viewportLocalY(focal),
         anchorHours: _pinchAnchorHours,
+        anchorDay: _pinchAnchorDay,
+        anchorFraction: _pinchAnchorFraction,
       );
       return;
     }
@@ -406,8 +663,11 @@ class TimeGridState extends State<TimeGrid> {
     if (_isPinching && _activePointers.length < 2) {
       setState(() {
         _pinchStartDistance = null;
-        _pinchStartHourHeight = null;
+        _pinchStartZoom = null;
         _pinchAnchorHours = null;
+        _pinchAnchorDay = null;
+        _pinchStartMonthMode = false;
+        _pinchTransitioned = false;
       });
     }
     if (_dragging == null) return;
@@ -483,6 +743,25 @@ class TimeGridState extends State<TimeGrid> {
     );
   }
 
+  void _onTapMonthDay(DateTime day) {
+    final stamp = widget.stampTemplate;
+    if (stamp != null) {
+      var hour = 9;
+      var minute = 0;
+      final def = stamp.defaultStartTime;
+      if (def != null) {
+        final parts = def.split(':');
+        if (parts.length == 2) {
+          hour = int.tryParse(parts[0]) ?? 9;
+          minute = int.tryParse(parts[1]) ?? 0;
+        }
+      }
+      widget.onTapSlot(DateTime(day.year, day.month, day.day, hour, minute));
+      return;
+    }
+    _exitMonthMode(focusDay: day, targetZoom: 1.0);
+  }
+
   @override
   Widget build(BuildContext context) {
     return ScrollConfiguration(
@@ -496,8 +775,40 @@ class TimeGridState extends State<TimeGrid> {
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
+          final baseDays = constraints.maxWidth < 600 ? 3 : (constraints.maxWidth < 900 ? 5 : 7);
+          _baseVisibleDays = baseDays;
+
+          if (_isMonthMode) {
+            _monthPages ??= PageController(initialPage: _pageForMonth(_monthDate));
+            return Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: _onPointerDown,
+              onPointerMove: _onPointerMove,
+              onPointerUp: _onPointerEnd,
+              onPointerCancel: _onPointerEnd,
+              onPointerSignal: _onPointerSignal,
+              child: _MonthGrid(
+                controller: widget.controller,
+                pageController: _monthPages!,
+                isPinching: _isPinching,
+                monthForPage: _monthForPage,
+                onPageChanged: (page) {
+                  final nextMonth = _monthForPage(page);
+                  if (nextMonth != _monthDate) {
+                    setState(() => _monthDate = nextMonth);
+                    _report();
+                  }
+                },
+                onTapDay: _onTapMonthDay,
+                onLongPressDay: (day) =>
+                    widget.onTapSlot(DateTime(day.year, day.month, day.day, 9, 0)),
+                onTapOccurrence: widget.onTapOccurrence,
+              ),
+            );
+          }
+
           final available = constraints.maxWidth - _timeColumnWidth;
-          final visibleDays = constraints.maxWidth < 600 ? 3 : (constraints.maxWidth < 900 ? 5 : 7);
+          final visibleDays = _computeVisibleDays(baseDays, _zoom);
           _configure(available / visibleDays, visibleDays);
           return Listener(
             behavior: HitTestBehavior.translucent,
@@ -517,8 +828,11 @@ class TimeGridState extends State<TimeGrid> {
                         child: _infiniteRow(
                           controller: _header,
                           physics: const NeverScrollableScrollPhysics(),
-                          builder: (index) =>
-                              _DayHeader(day: _dayAt(index), today: widget.controller.now),
+                          builder: (index) => _DayHeader(
+                            day: _dayAt(index),
+                            today: widget.controller.now,
+                            compact: _columnWidth < 64,
+                          ),
                         ),
                       ),
                     ],
@@ -594,15 +908,19 @@ class TimeGridState extends State<TimeGrid> {
 }
 
 class _DayHeader extends StatelessWidget {
-  const _DayHeader({required this.day, required this.today});
+  const _DayHeader({required this.day, required this.today, this.compact = false});
 
   final DateTime day;
   final DateTime today;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final isToday = isSameDay(day, today);
+    final label = (!compact && day.day == 1)
+        ? '${formatWeekdayShort(day)} · ${formatMonthShort(day)}'
+        : formatWeekdayShort(day);
     return DecoratedBox(
       decoration: BoxDecoration(
         border: Border(
@@ -614,18 +932,18 @@ class _DayHeader extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Text(
-            day.day == 1
-                ? '${formatWeekdayShort(day)} · ${formatMonthShort(day)}'
-                : formatWeekdayShort(day),
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              fontSize: 12,
+              fontSize: compact ? 10 : 12,
               color: isToday ? scheme.primary : scheme.onSurfaceVariant,
             ),
           ),
           const SizedBox(height: 4),
           Container(
-            width: 30,
-            height: 30,
+            width: compact ? 24 : 30,
+            height: compact ? 24 : 30,
             alignment: Alignment.center,
             decoration: isToday
                 ? BoxDecoration(color: scheme.primary, shape: BoxShape.circle)
@@ -633,7 +951,7 @@ class _DayHeader extends StatelessWidget {
             child: Text(
               '${day.day}',
               style: TextStyle(
-                fontSize: 15,
+                fontSize: compact ? 12 : 15,
                 fontWeight: FontWeight.w600,
                 color: isToday ? scheme.onPrimary : scheme.onSurface,
               ),
@@ -1170,6 +1488,286 @@ class _EventTile extends StatelessWidget {
                 ),
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MonthGrid extends StatelessWidget {
+  const _MonthGrid({
+    required this.controller,
+    required this.pageController,
+    required this.isPinching,
+    required this.monthForPage,
+    required this.onPageChanged,
+    required this.onTapDay,
+    required this.onLongPressDay,
+    required this.onTapOccurrence,
+  });
+
+  final CalendarController controller;
+  final PageController pageController;
+  final bool isPinching;
+  final DateTime Function(int page) monthForPage;
+  final ValueChanged<int> onPageChanged;
+  final ValueChanged<DateTime> onTapDay;
+  final ValueChanged<DateTime> onLongPressDay;
+  final ValueChanged<Occurrence> onTapOccurrence;
+
+  static const _weekdays = ['Pzt', 'Sal', 'Çar', 'Per', 'Cum', 'Cmt', 'Paz'];
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Column(
+      children: [
+        Container(
+          height: 30,
+          decoration: BoxDecoration(
+            border: Border(bottom: BorderSide(color: scheme.outlineVariant)),
+          ),
+          child: Row(
+            children: [
+              for (final name in _weekdays)
+                Expanded(
+                  child: Center(
+                    child: Text(
+                      name,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: PageView.builder(
+            controller: pageController,
+            physics: isPinching ? const NeverScrollableScrollPhysics() : null,
+            onPageChanged: onPageChanged,
+            itemBuilder: (context, page) => _MonthPage(
+              month: monthForPage(page),
+              controller: controller,
+              onTapDay: onTapDay,
+              onLongPressDay: onLongPressDay,
+              onTapOccurrence: onTapOccurrence,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _MonthPage extends StatelessWidget {
+  const _MonthPage({
+    required this.month,
+    required this.controller,
+    required this.onTapDay,
+    required this.onLongPressDay,
+    required this.onTapOccurrence,
+  });
+
+  final DateTime month;
+  final CalendarController controller;
+  final ValueChanged<DateTime> onTapDay;
+  final ValueChanged<DateTime> onLongPressDay;
+  final ValueChanged<Occurrence> onTapOccurrence;
+
+  @override
+  Widget build(BuildContext context) {
+    final today = controller.now;
+    final gridStart = startOfWeek(month);
+    final nextMonth = DateTime(month.year, month.month + 1, 1);
+    final lastDay = addDays(nextMonth, -1);
+    final gridEnd = addDays(startOfWeek(lastDay), 7);
+    final totalDays = DateTime.utc(gridEnd.year, gridEnd.month, gridEnd.day)
+        .difference(DateTime.utc(gridStart.year, gridStart.month, gridStart.day))
+        .inDays;
+    final weekCount = (totalDays / 7).round();
+
+    return Column(
+      children: [
+        for (var week = 0; week < weekCount; week++)
+          Expanded(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var dow = 0; dow < 7; dow++)
+                  Expanded(
+                    child: _MonthDayCell(
+                      day: addDays(gridStart, week * 7 + dow),
+                      inMonth: addDays(gridStart, week * 7 + dow).month == month.month,
+                      isToday: isSameDay(addDays(gridStart, week * 7 + dow), today),
+                      occurrences: controller.occurrencesOn(addDays(gridStart, week * 7 + dow)),
+                      controller: controller,
+                      onTapDay: onTapDay,
+                      onLongPressDay: onLongPressDay,
+                      onTapOccurrence: onTapOccurrence,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _MonthDayCell extends StatelessWidget {
+  const _MonthDayCell({
+    required this.day,
+    required this.inMonth,
+    required this.isToday,
+    required this.occurrences,
+    required this.controller,
+    required this.onTapDay,
+    required this.onLongPressDay,
+    required this.onTapOccurrence,
+  });
+
+  final DateTime day;
+  final bool inMonth;
+  final bool isToday;
+  final List<Occurrence> occurrences;
+  final CalendarController controller;
+  final ValueChanged<DateTime> onTapDay;
+  final ValueChanged<DateTime> onLongPressDay;
+  final ValueChanged<Occurrence> onTapOccurrence;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final sorted = [...occurrences]..sort((a, b) => a.startAt.compareTo(b.startAt));
+
+    return Material(
+      color: isToday
+          ? scheme.primary.withValues(alpha: 0.06)
+          : (inMonth ? Colors.transparent : scheme.surfaceContainerHighest.withValues(alpha: 0.2)),
+      child: InkWell(
+        onTap: () => onTapDay(day),
+        onLongPress: () => onLongPressDay(day),
+        child: Container(
+          decoration: BoxDecoration(
+            border: Border(
+              right: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.6), width: 0.5),
+              bottom: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.6), width: 0.5),
+            ),
+          ),
+          padding: const EdgeInsets.fromLTRB(3, 3, 3, 2),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final availableForItems = (constraints.maxHeight - 24).clamp(0.0, double.infinity);
+              const pillHeight = 16.0;
+              final maxSlots = (availableForItems / pillHeight).floor();
+              final visibleCount = sorted.length <= maxSlots
+                  ? sorted.length
+                  : (maxSlots > 1 ? maxSlots - 1 : 0);
+              final hiddenCount = sorted.length - visibleCount;
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Align(
+                    alignment: Alignment.topCenter,
+                    child: Container(
+                      width: 22,
+                      height: 22,
+                      alignment: Alignment.center,
+                      decoration: isToday
+                          ? BoxDecoration(color: scheme.primary, shape: BoxShape.circle)
+                          : null,
+                      child: Text(
+                        '${day.day}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: isToday ? FontWeight.w700 : FontWeight.w500,
+                          color: isToday
+                              ? scheme.onPrimary
+                              : (inMonth
+                                    ? scheme.onSurface
+                                    : scheme.onSurfaceVariant.withValues(alpha: 0.5)),
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (sorted.isNotEmpty) const SizedBox(height: 2),
+                  for (var i = 0; i < visibleCount; i++)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 2),
+                      child: GestureDetector(
+                        onTap: () => onTapOccurrence(sorted[i]),
+                        child: Builder(
+                          builder: (context) {
+                            final o = sorted[i];
+                            final color = parseHexColor(controller.colorHexOf(o));
+                            final fg = readableOn(color);
+                            return Opacity(
+                              opacity: o.isDone ? 0.5 : 1,
+                              child: Container(
+                                height: 14,
+                                padding: const EdgeInsets.symmetric(horizontal: 3),
+                                alignment: Alignment.centerLeft,
+                                decoration: BoxDecoration(
+                                  color: color,
+                                  borderRadius: BorderRadius.circular(3),
+                                ),
+                                child: Text(
+                                  o.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    height: 1.1,
+                                    fontWeight: FontWeight.w600,
+                                    color: fg,
+                                    decoration: o.isDone ? TextDecoration.lineThrough : null,
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                  if (hiddenCount > 0 && maxSlots >= 1)
+                    Text(
+                      '+$hiddenCount',
+                      maxLines: 1,
+                      overflow: TextOverflow.clip,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        height: 1.1,
+                        fontWeight: FontWeight.w600,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    )
+                  else if (hiddenCount > 0)
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        for (final o in sorted.take(3))
+                          Container(
+                            width: 5,
+                            height: 5,
+                            margin: const EdgeInsets.symmetric(horizontal: 1),
+                            decoration: BoxDecoration(
+                              color: parseHexColor(controller.colorHexOf(o)),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                      ],
+                    ),
+                ],
+              );
+            },
           ),
         ),
       ),

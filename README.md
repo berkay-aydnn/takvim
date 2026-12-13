@@ -1,7 +1,7 @@
 # Takvim ve Görev Yönetimi
 
-Takvim, Linux masaüstünde ve Android/iOS telefonlarda sunucusuz çalışan bir Flutter uygulamasıdır.
-Her cihaz planını kendi veri dosyasında saklar. Planı JSON olarak dışa aktarıp diğer cihazda içe aktarabilirsin.
+Takvim, tamamen yerel çalışan, sunucu veya veritabanı gerektirmeyen bir Flutter takvim ve görev yönetimi uygulamasıdır.
+Tüm veriler cihazdaki yerel `takvim.json` dosyasında saklanır; planını JSON olarak dışa aktarıp başka bir cihaza veya yedeğe kolayca taşıyabilirsin.
 
 ## İndir (Android APK)
 
@@ -11,95 +11,53 @@ Her cihaz planını kendi veri dosyasında saklar. Planı JSON olarak dışa akt
 
 > Test APK'ları debug anahtarıyla imzalanmıştır. İlk kurulumda Android'de "Bilinmeyen kaynaklardan yükleme" izni istenebilir.
 
+## Özellikler
+
+- **Tam takvim yakınlaştırma (Zoom / Ters Zoom):** İki parmakla kıstırarak (veya araç çubuğundaki `-` / `+` düğmeleriyle) saat yüksekliğiyle birlikte görünen gün sayısını `1 gün`den tam haftaya (`7 gün` / `14 gün`) ve en son **Ay görünümüne** kadar daraltıp genişletebilirsin.
+- **Şablonlar ve alt şablonlar:** Takvim kategorisine uygun `Yer`, `Hoca` ve `Açıklama` alanlarıyla şablonlar ve alt şablonlar oluştur, düzenle, kopyala ve tek dokunuşla takvime damgala.
+- **Plandan şablon kaydetme & kopyalama:** Yeni görev oluştururken tek işaretle planı şablon/alt şablon olarak kaydet; mevcut görevleri ve şablonları tek tıkla kopyala.
+- **Tekrarlayan görevler & çetele görünümü:** Günlük/haftalık/aylık tekrar kuralları, tekil gün istisnaları ve haftalık çetele takibi.
+- **Android ana ekran widget'ı:** Telefonun **Araçlar / Widget'lar** menüsünden **Takvim — Yaklaşanlar** widget'ını ana ekrana ekleyerek bugünkü ve yaklaşan planlarını anında gör.
+- **Tamamen yerel & yedeklenebilir:** **Veri → Dışa aktar / İçe aktar** ile tüm planını JSON dosyası olarak yedekle veya geri yükle.
+
 ## Klasörler
 
 | Klasör | İçerik |
 |---|---|
-| `core/` | Yerel dosya deposu, tekrar motoru ve doğrulama |
-| `server/` | İsteğe bağlı Dart + shelf REST API ve PostgreSQL aktarım aracı |
-| `app/` | Flutter uygulaması: masaüstü (Linux) + mobil (Android/iOS), bildirimler |
-| `docs/` | API sözleşmesi, görev haritası, yol haritası |
-
-## Belgeler
-
-- [docs/GOREV_HARITASI.md](docs/GOREV_HARITASI.md): kodu hangi sırayla inceleyeceğin, her dosyada neye bakacağın, rapor şablonu.
-- [docs/API.md](docs/API.md): backend ile istemciler arasındaki sözleşme. **Önce burası değişir, sonra kod.**
-- [docs/takvim_gorev_yol_haritasi_v2.docx](docs/takvim_gorev_yol_haritasi_v2.docx): yol haritası (v2).
-- `docs/v1_PROJE_SISTEM_VE_GUNLUK_PLAN.txt`: ilk plan (IndexedDB'li, artık geçerli değil).
-- `docs/arsiv/`: artık geçerli olmayan eski rehberler.
+| `core/` | Yerel JSON dosya deposu, tekrar motoru ve doğrulama |
+| `app/` | Flutter uygulaması (Android, Linux masaüstü, iOS), bildirimler ve Android ana ekran widget'ı |
+| `docs/` | Proje dokümantasyonu ve yol haritası |
 
 ## Gereken araçlar
 
-- Flutter SDK (Dart dahil): `~/development/flutter/bin` PATH'te olmalı
-- Linux masaüstü derlemesi için: `clang cmake ninja-build gtk3-devel` (Fedora paket adları)
-- Android derlemesi için Android SDK, iOS derlemesi için macOS ve Xcode
+- Flutter SDK (Dart dahil)
+- Android derlemesi için Android SDK (iOS için macOS + Xcode)
+- Linux masaüstü derlemesi için: `clang cmake ninja-build gtk3-devel`
 
-## Çalıştırma
-
-### Uygulama (masaüstü + mobil)
-
-Sunucu veya PostgreSQL başlatmadan uygulamayı çalıştırabilirsin.
+## Geliştirme ve Çalıştırma
 
 ```bash
 cd app
 flutter pub get
-flutter run -d linux
+flutter run -d linux   # veya Android cihaz/emülatör için: flutter run
 ```
 
-Android veya iOS için `flutter devices` ile cihaz kimliğini bul ve `flutter run -d <cihaz-kimliği>` ile çalıştır.
-
-Linux'ta plan varsayılan olarak `~/.local/share/com.berkay.takvim_app/takvim.json` dosyasına yazılır. `XDG_DATA_HOME` ayarlıysa uygulama o dizini kullanır. Android ve iOS'ta dosya uygulamanın özel veri dizininde tutulur.
-
-- **Veri → Dışa aktar** ile planın tamamını `takvim-YYYY-MM-DD.json` olarak kaydet.
-- **Veri → İçe aktar** ile JSON dosyasını seç. Onayladığında cihazdaki planın tamamı seçtiğin dosyayla değiştirilir. İstersen önce mevcut planını dışa aktarabilirsin.
-
-Linux masaüstünde hatırlatmalar uygulama açıkken gelir (Linux bildirim sistemi zamanlanmış bildirim desteklemiyor, bu yüzden uygulama içi zamanlayıcı kullanılıyor).
-
-### Eski PostgreSQL planını taşıma
-
-Mevcut veritabanı çalışırken aşağıdaki komutu çalıştır. Bağlantı ayarların tablodaki varsayılandan farklıysa önce `DATABASE_URL` değişkenini ayarla.
+### Android APK derleme
 
 ```bash
-cd server
-dart pub get
-dart run bin/export_snapshot.dart takvim-eski.json
+cd app
+flutter build apk --release --split-per-abi
 ```
 
-Çıktı yolu vermezsen JSON standart çıktıya yazılır. Uygulamada **Veri → İçe aktar** ile `takvim-eski.json` dosyasını seç.
-
-### İsteğe bağlı sunucu
-
-REST API ileride senkronizasyon desteği için repoda duruyor. Yalnızca API'yi ayrıca çalıştırmak istersen PostgreSQL 15+ kur.
-
-Konteynerle (sudo gerekmez):
+### Testler
 
 ```bash
-podman run -d --name takvim-db -e POSTGRES_USER=takvim -e POSTGRES_PASSWORD=takvim \
-  -e POSTGRES_DB=calendar -p 5432:5432 docker.io/library/postgres:17
+cd core && dart analyze && dart test
+cd ../app && flutter analyze && flutter test
 ```
 
-Sonraki açılışlarda: `podman start takvim-db`.
+## Veri Konumu ve Yedekleme
 
-Ya da sisteme kurarak (Fedora):
-
-```bash
-sudo dnf install postgresql-server
-sudo postgresql-setup --initdb && sudo systemctl enable --now postgresql
-sudo -u postgres psql -c "CREATE USER takvim WITH PASSWORD 'takvim';" -c "CREATE DATABASE calendar OWNER takvim;"
-```
-
-Tablolar sunucu her açıldığında kendiliğinden oluşturulur (`CREATE TABLE IF NOT EXISTS`).
-
-```bash
-cd server
-dart pub get
-dart run bin/seed.dart          # isteğe bağlı: örnek görevler ekler (--reset ile önce hepsini siler)
-dart run bin/server.dart        # http://localhost:8080
-dart test                       # birim + API testleri (veritabanı gerektirmez)
-```
-
-| Ortam değişkeni | Varsayılan | Açıklama |
-|---|---|---|
-| `DATABASE_URL` | `postgresql://takvim:takvim@localhost:5432/calendar?sslmode=disable` | |
-| `PORT` | `8080` | |
-| `HOST` | `127.0.0.1` | 0.0.0.0 verilirse ağdaki herkes erişebilir; kimlik doğrulama yok. |
+- **Android / iOS:** Uygulamanın özel veri dizininde `takvim.json`.
+- **Linux:** `~/.local/share/com.berkay.takvim_app/takvim.json` (`XDG_DATA_HOME` ayarlıysa o dizin).
+- **Veri → Dışa aktar** ile planın tamamını `takvim-YYYY-MM-DD.json` olarak kaydedebilir, **Veri → İçe aktar** ile geri yükleyebilirsin.

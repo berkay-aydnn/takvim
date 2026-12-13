@@ -524,5 +524,97 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(gridKey.currentState!.currentHourHeight, lessThan(afterZoomIn));
+    expect(gridKey.currentState!.visibleDays, greaterThan(1));
+  });
+
+  testWidgets('yakınlaştırma gün sayısını 1 güne indirir, uzaklaştırma Ay görünümüne geçer', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(420, 840);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final task = occurrence(title: 'Fizik', start: wednesday.add(const Duration(hours: 11)));
+    final api = FakeCalendarApi(occurrences: [task]);
+    final controller = CalendarController(
+      api: api,
+      reminders: const NoopReminderService(),
+      clock: () => clockNow,
+    );
+    await controller.start();
+
+    final gridKey = GlobalKey<TimeGridState>();
+    Occurrence? tapped;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TimeGrid(
+            key: gridKey,
+            controller: controller,
+            onTapOccurrence: (o) => tapped = o,
+            onTapSlot: (_) {},
+            onFirstDayChanged: (_) {},
+            onMoveOccurrence: (_, _) async {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Mobilde varsayılan 3 gün
+    expect(gridKey.currentState!.visibleDays, 3);
+    expect(gridKey.currentState!.isMonthMode, isFalse);
+
+    // Yakınlaştırarak 1 güne kadar in
+    for (var i = 0; i < 6; i++) {
+      gridKey.currentState!.zoomIn();
+    }
+    await tester.pumpAndSettle();
+    expect(gridKey.currentState!.visibleDays, 1);
+    expect(gridKey.currentState!.zoomLabel, '1 gün');
+
+    // Sıfırlayıp uzaklaştırarak 7 güne ve ardından Ay görünümüne geç
+    gridKey.currentState!.resetZoom();
+    await tester.pumpAndSettle();
+    expect(gridKey.currentState!.visibleDays, 3);
+
+    gridKey.currentState!.zoomOut();
+    await tester.pumpAndSettle();
+    expect(gridKey.currentState!.visibleDays, 5);
+
+    gridKey.currentState!.zoomOut();
+    await tester.pumpAndSettle();
+    expect(gridKey.currentState!.visibleDays, 7);
+    expect(gridKey.currentState!.isMonthMode, isFalse);
+
+    // Bir adım daha uzaklaştırınca Ay görünümüne geçer
+    gridKey.currentState!.zoomOut();
+    await tester.pumpAndSettle();
+    expect(gridKey.currentState!.isMonthMode, isTrue);
+    expect(gridKey.currentState!.zoomLabel, 'Ay');
+    expect(find.text('Pzt'), findsOneWidget);
+    expect(find.text('Paz'), findsOneWidget);
+    expect(find.text('Fizik'), findsOneWidget);
+
+    // Ay görünümünde göreve dokununca onTapOccurrence tetiklenir
+    await tester.tap(find.text('Fizik'));
+    await tester.pumpAndSettle();
+    expect(tapped?.title, 'Fizik');
+
+    // Ay görünümünde iki parmakla açınca gün tablosuna geri döner
+    final p1 = await tester.startGesture(const Offset(210, 380), pointer: 11);
+    final p2 = await tester.startGesture(const Offset(210, 460), pointer: 12);
+    await tester.pump();
+    await p1.moveTo(const Offset(210, 300));
+    await p2.moveTo(const Offset(210, 540));
+    await tester.pump();
+    await p1.up();
+    await p2.up();
+    await tester.pumpAndSettle();
+
+    expect(gridKey.currentState!.isMonthMode, isFalse);
+    expect(gridKey.currentState!.visibleDays, 7);
   });
 }
