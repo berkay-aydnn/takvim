@@ -249,4 +249,41 @@ void main() {
     ]);
     expect(controller.templates.map((t) => t.id).toList(), ['tpl-2', 'tpl-1']);
   });
+
+  testWidgets('şablon kopyalanabilir ve alt şablon eklenebilir', (tester) async {
+    final api = FakeCalendarApi();
+    await api.createTemplate(_coding);
+    final controller = await _open(tester, api);
+
+    // Alt şablon ekle
+    await tester.tap(find.byTooltip('Şablon seçenekleri'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Alt şablon ekle'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextFormField), 'Veri Yapıları');
+    await tester.enterText(find.widgetWithText(TextField, 'Yer (isteğe bağlı)'), 'Lab-3');
+    await tester.enterText(find.widgetWithText(TextField, 'Hoca (isteğe bağlı)'), 'Dr. Demir');
+    await tester.tap(find.text('Kaydet'));
+    await tester.pumpAndSettle();
+
+    expect(controller.templates.single.subTemplates, hasLength(1));
+    expect(controller.templates.single.subTemplates.single.title, 'Veri Yapıları');
+    expect(controller.templates.single.subTemplates.single.location, 'Lab-3');
+    expect(controller.templates.single.subTemplates.single.instructor, 'Dr. Demir');
+    expect(find.text('Veri Yapıları · Lab-3 · Dr. Demir'), findsOneWidget);
+
+    // Şablonu kopyala
+    await tester.tap(find.byTooltip('Şablon seçenekleri'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Kopyala'));
+    await tester.pumpAndSettle();
+    expect(find.text('Şablonu kopyala'), findsOneWidget);
+    await tester.tap(find.text('Kaydet'));
+    await tester.pumpAndSettle();
+
+    expect(controller.templates, hasLength(2));
+    expect(controller.templates.last.title, 'Kodlama (kopya)');
+    expect(controller.templates.last.subTemplates, hasLength(1));
+  });
 }

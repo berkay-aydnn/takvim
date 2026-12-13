@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_name">Takvim — Yaklaşanlar</string>
+    <string name="widget_description">Bugünün ve yaklaşan günlerin planlarını ana ekranda gösterir.</string>
+    <string name="widget_empty">Yaklaşan plan yok.\nPlan eklemek için dokunun.</string>
+</resources>

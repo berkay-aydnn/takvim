@@ -42,9 +42,18 @@ class _HomeScreenState extends State<HomeScreen> {
   _View _view = _View.grid;
   late DateTime _tallyWeek = startOfWeek(controller.now);
   TaskTemplate? _stamp;
+  TaskSubTemplate? _stampSub;
+  double _zoom = 1.0;
   bool _busy = false;
 
   CalendarController get controller => widget.controller;
+
+  TaskTemplate? get _activeStamp {
+    final stamp = _stamp;
+    if (stamp == null) return null;
+    final sub = _stampSub;
+    return sub == null ? stamp : stamp.resolveSubTemplate(sub);
+  }
 
   @override
   void initState() {
@@ -77,7 +86,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _onTapSlot(DateTime start) {
     if (controller.calendars.isEmpty || _busy) return;
-    final stamp = _stamp;
+    final stamp = _activeStamp;
     if (stamp != null) {
       _addFromTemplate(stamp, start);
     } else {
@@ -188,6 +197,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
     setState(() {
       _stamp = null;
+      _stampSub = null;
       controller.hiddenCalendarIds.clear();
     });
     await controller.start();
@@ -244,6 +254,8 @@ class _HomeScreenState extends State<HomeScreen> {
         await _openForm(TaskFormArgs.edit(task));
       case EditOccurrenceAction(:final occurrence):
         await _openForm(TaskFormArgs.occurrence(occurrence));
+      case CopyTaskAction(:final task, :final occurrence):
+        await _openForm(TaskFormArgs.copy(task, occurrence: occurrence));
     }
   }
 
@@ -254,7 +266,14 @@ class _HomeScreenState extends State<HomeScreen> {
     final stamp = _stamp;
     if (stamp != null) {
       final fresh = controller.templates.where((t) => t.id == stamp.id).firstOrNull;
-      setState(() => _stamp = fresh);
+      final sub = _stampSub;
+      final freshSub = (fresh != null && sub != null)
+          ? fresh.subTemplates.where((s) => s.id == sub.id).firstOrNull
+          : null;
+      setState(() {
+        _stamp = fresh;
+        _stampSub = freshSub;
+      });
     }
   }
 
@@ -264,6 +283,7 @@ class _HomeScreenState extends State<HomeScreen> {
       _view = view;
       if (view == _View.tally) {
         _stamp = null;
+        _stampSub = null;
         _tallyWeek = startOfWeek(_firstDay ?? controller.now);
       }
     });
@@ -299,10 +319,16 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (context, _) {
         final isGrid = _view == _View.grid;
         final api = controller.api;
+        final activeStamp = _activeStamp;
         return CallbackShortcuts(
           bindings: {
             const SingleActivator(LogicalKeyboardKey.escape): () {
-              if (_stamp != null) setState(() => _stamp = null);
+              if (_stamp != null) {
+                setState(() {
+                  _stamp = null;
+                  _stampSub = null;
+                });
+              }
             },
           },
           child: Focus(
@@ -374,25 +400,65 @@ class _HomeScreenState extends State<HomeScreen> {
                 children: [
                   Padding(
                     padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: SegmentedButton<_View>(
-                        segments: const [
-                          ButtonSegment(
-                            value: _View.grid,
-                            icon: Icon(Icons.calendar_view_week),
-                            label: Text('Saat tablosu'),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: SegmentedButton<_View>(
+                              segments: const [
+                                ButtonSegment(
+                                  value: _View.grid,
+                                  icon: Icon(Icons.calendar_view_week),
+                                  label: Text('Saat tablosu'),
+                                ),
+                                ButtonSegment(
+                                  value: _View.tally,
+                                  icon: Icon(Icons.checklist),
+                                  label: Text('Çetele'),
+                                ),
+                              ],
+                              selected: {_view},
+                              showSelectedIcon: false,
+                              onSelectionChanged: (s) => _setView(s.first),
+                            ),
                           ),
-                          ButtonSegment(
-                            value: _View.tally,
-                            icon: Icon(Icons.checklist),
-                            label: Text('Çetele'),
+                        ),
+                        if (isGrid) ...[
+                          const SizedBox(width: 4),
+                          IconButton(
+                            tooltip: 'Uzaklaştır',
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(Icons.zoom_out, size: 20),
+                            onPressed: _zoom <= minHourHeight / hourHeight + 0.01
+                                ? null
+                                : () => _grid.currentState?.zoomOut(),
+                          ),
+                          if ((_zoom - 1.0).abs() > 0.01)
+                            Tooltip(
+                              message: 'Varsayılan yakınlaştırmaya dön',
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(12),
+                                onTap: () => _grid.currentState?.resetZoom(),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                  child: Text(
+                                    '${(_zoom * 100).round()}%',
+                                    style: Theme.of(context).textTheme.labelSmall,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          IconButton(
+                            tooltip: 'Yakınlaştır',
+                            visualDensity: VisualDensity.compact,
+                            icon: const Icon(Icons.zoom_in, size: 20),
+                            onPressed: _zoom >= maxHourHeight / hourHeight - 0.01
+                                ? null
+                                : () => _grid.currentState?.zoomIn(),
                           ),
                         ],
-                        selected: {_view},
-                        showSelectedIcon: false,
-                        onSelectionChanged: (s) => _setView(s.first),
-                      ),
+                      ],
                     ),
                   ),
                   _CalendarFilter(controller: controller),
@@ -400,16 +466,34 @@ class _HomeScreenState extends State<HomeScreen> {
                     _TemplateBar(
                       controller: controller,
                       selected: _stamp,
-                      onSelect: (t) => setState(() => _stamp = _stamp?.id == t.id ? null : t),
+                      onSelect: (t) => setState(() {
+                        if (_stamp?.id == t.id) {
+                          _stamp = null;
+                          _stampSub = null;
+                        } else {
+                          _stamp = t;
+                          _stampSub = null;
+                        }
+                      }),
                       onManage: _openTemplates,
                     ),
-                  if (isGrid && _stamp != null)
+                  if (isGrid && _stamp != null && _stamp!.subTemplates.isNotEmpty)
+                    _SubTemplateBar(
+                      controller: controller,
+                      parent: _stamp!,
+                      selected: _stampSub,
+                      onSelect: (sub) => setState(() => _stampSub = sub),
+                    ),
+                  if (isGrid && activeStamp != null)
                     _StampBanner(
-                      template: _stamp!,
-                      onAddDefault: _stamp!.defaultStartTime == null
+                      template: activeStamp,
+                      onAddDefault: activeStamp.defaultStartTime == null
                           ? null
-                          : () => _addAtDefaultTime(_stamp!),
-                      onCancel: () => setState(() => _stamp = null),
+                          : () => _addAtDefaultTime(activeStamp),
+                      onCancel: () => setState(() {
+                        _stamp = null;
+                        _stampSub = null;
+                      }),
                     ),
                   SizedBox(
                     height: 2,
@@ -428,10 +512,15 @@ class _HomeScreenState extends State<HomeScreen> {
                                   key: _grid,
                                   controller: controller,
                                   active: isGrid,
-                                  stampTemplate: _stamp,
+                                  stampTemplate: activeStamp,
                                   onTapOccurrence: _showDetail,
                                   onTapSlot: _onTapSlot,
                                   onMoveOccurrence: _move,
+                                  onZoomChanged: (zoom) {
+                                    if ((zoom - _zoom).abs() > 0.005) {
+                                      setState(() => _zoom = zoom);
+                                    }
+                                  },
                                   onFirstDayChanged: (day) {
                                     if (_firstDay == null || !isSameDay(day, _firstDay!)) {
                                       setState(() => _firstDay = day);
@@ -509,7 +598,11 @@ class _TemplateBar extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 4),
               child: ChoiceChip(
                 label: Text(
-                  t.defaultStartTime == null ? t.title : '${t.title} · ${t.defaultStartTime}',
+                  [
+                    t.title,
+                    if (t.defaultStartTime != null) t.defaultStartTime!,
+                    if (t.subTemplates.isNotEmpty) '${t.subTemplates.length} alt',
+                  ].join(' · '),
                 ),
                 avatar: CircleAvatar(
                   backgroundColor: parseHexColor(
@@ -528,6 +621,75 @@ class _TemplateBar extends StatelessWidget {
             icon: const Icon(Icons.edit_outlined, size: 18),
             onPressed: onManage,
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SubTemplateBar extends StatelessWidget {
+  const _SubTemplateBar({
+    required this.controller,
+    required this.parent,
+    required this.selected,
+    required this.onSelect,
+  });
+
+  final CalendarController controller;
+  final TaskTemplate parent;
+  final TaskSubTemplate? selected;
+  final ValueChanged<TaskSubTemplate?> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final parentColor = parent.color ?? controller.calendarOf(parent.calendarId)?.color;
+    return SizedBox(
+      height: 40,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        children: [
+          Center(
+            child: Padding(
+              padding: const EdgeInsets.only(left: 4, right: 8),
+              child: Text(
+                'Alt şablon',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: ChoiceChip(
+              label: Text('Genel (${parent.title})'),
+              showCheckmark: false,
+              selected: selected == null,
+              onSelected: (_) => onSelect(null),
+            ),
+          ),
+          for (final sub in parent.subTemplates)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: ChoiceChip(
+                label: Text(
+                  sub.defaultStartTime == null ? sub.title : '${sub.title} · ${sub.defaultStartTime}',
+                ),
+                avatar: CircleAvatar(
+                  backgroundColor: parseHexColor(sub.color ?? parentColor),
+                  radius: 5,
+                ),
+                showCheckmark: false,
+                selected: selected?.id == sub.id,
+                tooltip: [
+                  '${sub.durationMinutes} dk',
+                  ?sub.location,
+                  ?sub.instructor,
+                ].join(' · '),
+                onSelected: (_) => onSelect(selected?.id == sub.id ? null : sub),
+              ),
+            ),
         ],
       ),
     );

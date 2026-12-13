@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/calendar_layer.dart';
@@ -10,6 +11,9 @@ import '../utils/colors.dart';
 import '../utils/dates.dart';
 
 const hourHeight = 48.0;
+const minHourHeight = 24.0;
+const maxHourHeight = 120.0;
+const _zoomStep = 12.0;
 const _timeColumnWidth = 56.0;
 const _headerHeight = 60.0;
 
@@ -21,6 +25,7 @@ class TimeGrid extends StatefulWidget {
     required this.onTapSlot,
     required this.onFirstDayChanged,
     this.onMoveOccurrence,
+    this.onZoomChanged,
     this.stampTemplate,
     this.active = true,
   });
@@ -30,6 +35,7 @@ class TimeGrid extends StatefulWidget {
   final ValueChanged<DateTime> onTapSlot;
   final ValueChanged<DateTime> onFirstDayChanged;
   final Future<void> Function(Occurrence occurrence, DateTime newStart)? onMoveOccurrence;
+  final ValueChanged<double>? onZoomChanged;
   final TaskTemplate? stampTemplate;
   final bool active;
 
@@ -43,6 +49,7 @@ class TimeGridState extends State<TimeGrid> {
   final _bodyViewportKey = GlobalKey();
   ScrollController? _body;
   ScrollController? _header;
+  double _hourHeight = hourHeight;
   double _columnWidth = 0;
   int _visibleDays = 7;
   int? _firstIndex;
@@ -54,8 +61,16 @@ class TimeGridState extends State<TimeGrid> {
   DateTime? _dragPreviewDay;
   int? _dragPreviewMinutes;
   double _lastFeedbackLocalDy = 0;
+  final _activePointers = <int, Offset>{};
+  double? _pinchStartDistance;
+  double? _pinchStartHourHeight;
+  double? _pinchAnchorHours;
+  double? _pendingScrollOffset;
 
   DateTime get firstVisibleDay => _dayAt(_firstIndex ?? 0);
+  double get currentHourHeight => _hourHeight;
+  double get zoomLevel => _hourHeight / hourHeight;
+  bool get _isPinching => _pinchStartDistance != null;
 
   @override
   void initState() {
@@ -154,6 +169,82 @@ class TimeGridState extends State<TimeGrid> {
 
   void goToToday() => _animateToIndex(_homeIndex());
 
+  void zoomIn() => setHourHeight(_hourHeight + _zoomStep);
+
+  void zoomOut() => setHourHeight(_hourHeight - _zoomStep);
+
+  void resetZoom() => setHourHeight(hourHeight);
+
+  void setHourHeight(double target, {double? focalLocalY, double? anchorHours}) {
+    final next = target.clamp(minHourHeight, maxHourHeight);
+    if ((next - _hourHeight).abs() < 0.05) return;
+
+    final box = _bodyViewportKey.currentContext?.findRenderObject() as RenderBox?;
+    final viewportHeight = (box != null && box.hasSize) ? box.size.height : 0.0;
+    final focalY = (focalLocalY ?? viewportHeight / 2).clamp(
+      0.0,
+      viewportHeight > 0 ? viewportHeight : double.infinity,
+    );
+    final currentOffset = _vertical.hasClients ? _vertical.offset : 0.0;
+    final hours = anchorHours ?? (currentOffset + focalY) / _hourHeight;
+    final maxScroll = (24 * next - viewportHeight).clamp(0.0, double.infinity);
+    final nextOffset = (hours * next - focalY).clamp(0.0, maxScroll);
+
+    setState(() => _hourHeight = next);
+    widget.onZoomChanged?.call(zoomLevel);
+
+    _pendingScrollOffset = nextOffset;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final offset = _pendingScrollOffset;
+      _pendingScrollOffset = null;
+      if (offset != null && mounted && _vertical.hasClients) {
+        _vertical.jumpTo(offset.clamp(0.0, _vertical.position.maxScrollExtent));
+      }
+    });
+  }
+
+  double _viewportLocalY(Offset globalPos) {
+    final box = _bodyViewportKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return 0;
+    return box.globalToLocal(globalPos).dy.clamp(0.0, box.size.height);
+  }
+
+  void _onPointerDown(PointerDownEvent event) {
+    _activePointers[event.pointer] = event.position;
+    if (_activePointers.length == 2 && !_isPinching) {
+      if (_dragging != null) _endDrag();
+      final points = _activePointers.values.toList(growable: false);
+      final distance = (points[0] - points[1]).distance;
+      final focal = (points[0] + points[1]) / 2;
+      final focalLocalY = _viewportLocalY(focal);
+      final currentOffset = _vertical.hasClients ? _vertical.offset : 0.0;
+      setState(() {
+        _pinchStartDistance = distance < 10 ? 10 : distance;
+        _pinchStartHourHeight = _hourHeight;
+        _pinchAnchorHours = (currentOffset + focalLocalY) / _hourHeight;
+      });
+    }
+  }
+
+  void _onPointerSignal(PointerSignalEvent event) {
+    if (event is PointerScaleEvent) {
+      GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+        if (!mounted) return;
+        setHourHeight(_hourHeight * event.scale, focalLocalY: _viewportLocalY(event.position));
+      });
+      return;
+    }
+    if (event is PointerScrollEvent &&
+        (HardwareKeyboard.instance.isControlPressed || HardwareKeyboard.instance.isMetaPressed) &&
+        event.scrollDelta.dy != 0) {
+      GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+        if (!mounted) return;
+        final factor = event.scrollDelta.dy < 0 ? 1.15 : 1 / 1.15;
+        setHourHeight(_hourHeight * factor, focalLocalY: _viewportLocalY(event.position));
+      });
+    }
+  }
+
   void reveal(DateTime day) {
     final index = _indexOf(day);
     final first = _firstIndex ?? 0;
@@ -185,7 +276,7 @@ class TimeGridState extends State<TimeGrid> {
   }
 
   int _snapMinutes15(double localDy) {
-    final snapped = ((localDy - 1) / hourHeight * 60 / 15).round() * 15;
+    final snapped = ((localDy - 1) / _hourHeight * 60 / 15).round() * 15;
     return snapped.clamp(0, 24 * 60 - 15);
   }
 
@@ -292,10 +383,33 @@ class TimeGridState extends State<TimeGrid> {
   void _onDragUpdate(DragUpdateDetails details) => _trackDrag(details.globalPosition);
 
   void _onPointerMove(PointerMoveEvent event) {
+    if (_activePointers.containsKey(event.pointer)) {
+      _activePointers[event.pointer] = event.position;
+    }
+    if (_isPinching && _activePointers.length >= 2) {
+      final points = _activePointers.values.toList(growable: false);
+      final distance = (points[0] - points[1]).distance;
+      final focal = (points[0] + points[1]) / 2;
+      final scale = distance / _pinchStartDistance!;
+      setHourHeight(
+        _pinchStartHourHeight! * scale,
+        focalLocalY: _viewportLocalY(focal),
+        anchorHours: _pinchAnchorHours,
+      );
+      return;
+    }
     if (_dragging != null) _trackDrag(event.position);
   }
 
   void _onPointerEnd(PointerEvent event) {
+    _activePointers.remove(event.pointer);
+    if (_isPinching && _activePointers.length < 2) {
+      setState(() {
+        _pinchStartDistance = null;
+        _pinchStartHourHeight = null;
+        _pinchAnchorHours = null;
+      });
+    }
     if (_dragging == null) return;
     scheduleMicrotask(() {
       if (mounted && _dragging != null) _endDrag();
@@ -387,9 +501,11 @@ class TimeGridState extends State<TimeGrid> {
           _configure(available / visibleDays, visibleDays);
           return Listener(
             behavior: HitTestBehavior.translucent,
+            onPointerDown: _onPointerDown,
             onPointerMove: _onPointerMove,
             onPointerUp: _onPointerEnd,
             onPointerCancel: _onPointerEnd,
+            onPointerSignal: _onPointerSignal,
             child: Column(
               children: [
                 SizedBox(
@@ -412,16 +528,18 @@ class TimeGridState extends State<TimeGrid> {
                   child: SingleChildScrollView(
                     key: _bodyViewportKey,
                     controller: _vertical,
+                    physics: _isPinching ? const NeverScrollableScrollPhysics() : null,
                     child: SizedBox(
-                      height: 24 * hourHeight,
+                      height: 24 * _hourHeight,
                       child: Row(
                         children: [
-                          const _HourLabels(),
+                          _HourLabels(hourHeight: _hourHeight),
                           Expanded(
                             child: NotificationListener<ScrollEndNotification>(
                               onNotification: _onScrollEnd,
                               child: _infiniteRow(
                                 controller: _body,
+                                physics: _isPinching ? const NeverScrollableScrollPhysics() : null,
                                 builder: (index) {
                                   final day = _dayAt(index);
                                   _DragPreview? preview;
@@ -442,6 +560,7 @@ class TimeGridState extends State<TimeGrid> {
                                   return _DayColumn(
                                     day: day,
                                     width: _columnWidth,
+                                    hourHeight: _hourHeight,
                                     controller: widget.controller,
                                     onTapOccurrence: widget.onTapOccurrence,
                                     onTapSlot: widget.onTapSlot,
@@ -527,7 +646,9 @@ class _DayHeader extends StatelessWidget {
 }
 
 class _HourLabels extends StatelessWidget {
-  const _HourLabels();
+  const _HourLabels({required this.hourHeight});
+
+  final double hourHeight;
 
   @override
   Widget build(BuildContext context) {
@@ -605,7 +726,7 @@ List<_Placed> _layoutDay(List<Occurrence> items, DateTime dayStart) {
   return placed;
 }
 
-double _minutesToY(DateTime dayStart, DateTime time) =>
+double _minutesToY(DateTime dayStart, DateTime time, double hourHeight) =>
     time.difference(dayStart).inMinutes / 60 * hourHeight;
 
 class _DragPreview {
@@ -624,6 +745,7 @@ class _DayColumn extends StatefulWidget {
   const _DayColumn({
     required this.day,
     required this.width,
+    required this.hourHeight,
     required this.controller,
     required this.onTapOccurrence,
     required this.onTapSlot,
@@ -641,6 +763,7 @@ class _DayColumn extends StatefulWidget {
 
   final DateTime day;
   final double width;
+  final double hourHeight;
   final CalendarController controller;
   final ValueChanged<Occurrence> onTapOccurrence;
   final ValueChanged<DateTime> onTapSlot;
@@ -662,6 +785,8 @@ class _DayColumn extends StatefulWidget {
 class _DayColumnState extends State<_DayColumn> {
   int? _hoverMinutes;
 
+  double get _hourHeight => widget.hourHeight;
+
   @override
   void didUpdateWidget(covariant _DayColumn oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -671,7 +796,7 @@ class _DayColumnState extends State<_DayColumn> {
   }
 
   int _slotMinutes(double localDy) {
-    final minutes = (localDy / hourHeight * 60).floor().clamp(0, 24 * 60 - 1);
+    final minutes = (localDy / _hourHeight * 60).floor().clamp(0, 24 * 60 - 1);
     return (minutes ~/ 30) * 30;
   }
 
@@ -687,11 +812,12 @@ class _DayColumnState extends State<_DayColumn> {
     final newEnd = preview.newStart.add(preview.occurrence.duration);
     final dayEnd = addDays(day, 1);
     final visibleEnd = newEnd.isAfter(dayEnd) ? dayEnd : newEnd;
-    final top = _minutesToY(day, previewStart) + 1;
-    final height = (_minutesToY(day, visibleEnd) - _minutesToY(day, previewStart) - 2).clamp(
-      18.0,
-      (24 * hourHeight - top).clamp(18.0, 24 * hourHeight),
-    );
+    final top = _minutesToY(day, previewStart, _hourHeight) + 1;
+    final height =
+        (_minutesToY(day, visibleEnd, _hourHeight) -
+                _minutesToY(day, previewStart, _hourHeight) -
+                2)
+            .clamp(18.0, (24 * _hourHeight - top).clamp(18.0, 24 * _hourHeight));
     final color = parseHexColor(widget.controller.colorHexOf(preview.occurrence));
     return Positioned(
       top: top,
@@ -713,9 +839,9 @@ class _DayColumnState extends State<_DayColumn> {
     final day = widget.day;
     final previewStart = DateTime(day.year, day.month, day.day, 0, hoverMinutes);
     final previewEnd = previewStart.add(Duration(minutes: template.durationMinutes));
-    final top = _minutesToY(day, previewStart) + 1;
-    final maxH = (24 * hourHeight - top).clamp(18.0, 24 * hourHeight);
-    final height = (template.durationMinutes / 60 * hourHeight - 2).clamp(18.0, maxH);
+    final top = _minutesToY(day, previewStart, _hourHeight) + 1;
+    final maxH = (24 * _hourHeight - top).clamp(18.0, 24 * _hourHeight);
+    final height = (template.durationMinutes / 60 * _hourHeight - 2).clamp(18.0, maxH);
     final hex = template.color ?? widget.controller.calendarOf(template.calendarId)?.color;
     final color = parseHexColor(hex);
     return Positioned(
@@ -771,6 +897,7 @@ class _DayColumnState extends State<_DayColumn> {
         },
         child: CustomPaint(
           painter: _GridPainter(
+            hourHeight: _hourHeight,
             line: scheme.outlineVariant,
             background: isToday ? scheme.primary.withValues(alpha: 0.05) : null,
           ),
@@ -797,15 +924,19 @@ class _DayColumnState extends State<_DayColumn> {
                 Builder(
                   builder: (context) {
                     final tileWidth = (widget.width - 4) / p.lanes - 2;
-                    final tileHeight = (_minutesToY(day, p.end) - _minutesToY(day, p.start) - 2)
-                        .clamp(18.0, 24 * hourHeight);
+                    final tileHeight =
+                        (_minutesToY(day, p.end, _hourHeight) -
+                                _minutesToY(day, p.start, _hourHeight) -
+                                2)
+                            .clamp(18.0, 24 * _hourHeight);
                     final tile = _EventTile(
                       placed: p,
+                      hourHeight: _hourHeight,
                       color: parseHexColor(widget.controller.colorHexOf(p.occurrence)),
                       onTap: () => widget.onTapOccurrence(p.occurrence),
                     );
                     return Positioned(
-                      top: _minutesToY(day, p.start) + 1,
+                      top: _minutesToY(day, p.start, _hourHeight) + 1,
                       height: tileHeight,
                       left: p.lane * (widget.width - 4) / p.lanes + 2,
                       width: tileWidth,
@@ -832,7 +963,7 @@ class _DayColumnState extends State<_DayColumn> {
               if (widget.dragPreview != null) _buildDragPreview(widget.dragPreview!),
               if (isToday)
                 Positioned(
-                  top: _minutesToY(day, now) - 4,
+                  top: _minutesToY(day, now, _hourHeight) - 4,
                   left: 0,
                   right: 0,
                   child: IgnorePointer(
@@ -915,8 +1046,9 @@ class _PreviewBox extends StatelessWidget {
 }
 
 class _GridPainter extends CustomPainter {
-  _GridPainter({required this.line, this.background});
+  _GridPainter({required this.hourHeight, required this.line, this.background});
 
+  final double hourHeight;
   final Color line;
   final Color? background;
 
@@ -929,20 +1061,38 @@ class _GridPainter extends CustomPainter {
       ..color = line
       ..strokeWidth = 1;
     canvas.drawLine(Offset.zero, Offset(0, size.height), paint);
-    for (var hour = 1; hour < 24; hour++) {
-      final y = hour * hourHeight;
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+    final halfPaint = hourHeight >= 72
+        ? (Paint()
+            ..color = line.withValues(alpha: 0.35)
+            ..strokeWidth = 0.75)
+        : null;
+    for (var hour = 0; hour < 24; hour++) {
+      if (hour > 0) {
+        final y = hour * hourHeight;
+        canvas.drawLine(Offset(0, y), Offset(size.width, y), paint);
+      }
+      if (halfPaint != null) {
+        final halfY = (hour + 0.5) * hourHeight;
+        canvas.drawLine(Offset(0, halfY), Offset(size.width, halfY), halfPaint);
+      }
     }
   }
 
   @override
-  bool shouldRepaint(_GridPainter old) => old.line != line || old.background != background;
+  bool shouldRepaint(_GridPainter old) =>
+      old.hourHeight != hourHeight || old.line != line || old.background != background;
 }
 
 class _EventTile extends StatelessWidget {
-  const _EventTile({required this.placed, required this.color, required this.onTap});
+  const _EventTile({
+    required this.placed,
+    required this.hourHeight,
+    required this.color,
+    required this.onTap,
+  });
 
   final _Placed placed;
+  final double hourHeight;
   final Color color;
   final VoidCallback onTap;
 
@@ -950,14 +1100,17 @@ class _EventTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final o = placed.occurrence;
     final foreground = readableOn(color);
-    final height = _minutesToY(placed.start, placed.end);
+    final height = _minutesToY(placed.start, placed.end, hourHeight);
     final time = '${formatTime(o.startAt)}–${formatTime(o.endAt)}';
     final decoration = o.isDone ? TextDecoration.lineThrough : null;
 
     return Opacity(
       opacity: o.isDone ? 0.5 : 1,
       child: Tooltip(
-        message: '${o.title}\n$time${o.location != null ? ' · ${o.location}' : ''}',
+        message:
+            '${o.title}\n$time'
+            '${o.location != null ? ' · ${o.location}' : ''}'
+            '${o.instructor != null ? ' · ${o.instructor}' : ''}',
         waitDuration: const Duration(milliseconds: 400),
         child: Material(
           color: color,
@@ -1001,6 +1154,13 @@ class _EventTile extends StatelessWidget {
                       if (height >= 80 && o.location != null)
                         Text(
                           o.location!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11, color: foreground.withValues(alpha: 0.85)),
+                        ),
+                      if (height >= 100 && o.instructor != null)
+                        Text(
+                          o.instructor!,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 11, color: foreground.withValues(alpha: 0.85)),

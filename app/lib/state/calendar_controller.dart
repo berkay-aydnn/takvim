@@ -6,16 +6,22 @@ import '../models/occurrence.dart';
 import '../models/task.dart';
 import '../services/api_exceptions.dart';
 import '../services/calendar_api.dart';
+import '../services/home_widget_service.dart';
 import '../services/reminder_service.dart';
 import '../utils/dates.dart';
 
 class CalendarController extends ChangeNotifier {
-  CalendarController({required this.api, required this.reminders, DateTime Function()? clock})
-    : _clock = clock ?? DateTime.now,
-      _selectedDay = startOfDay((clock ?? DateTime.now)());
+  CalendarController({
+    required this.api,
+    required this.reminders,
+    this.homeWidget = const NoopHomeWidgetService(),
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now,
+       _selectedDay = startOfDay((clock ?? DateTime.now)());
 
   final CalendarApi api;
   final ReminderService reminders;
+  final HomeWidgetService homeWidget;
   final DateTime Function() _clock;
 
   DateTime _selectedDay;
@@ -88,7 +94,7 @@ class CalendarController extends ChangeNotifier {
         notifyListeners();
       }
     }
-    await _syncReminders();
+    await _syncRemindersAndWidget();
   }
 
   void selectDay(DateTime day) {
@@ -155,17 +161,18 @@ class CalendarController extends ChangeNotifier {
   }
 
   Future<void> addFromTemplate(TaskTemplate template, DateTime start) async {
+    final kind = calendarOf(template.calendarId)?.kind;
     await api.createTask(
       TaskInput(
         title: template.title,
-        description: null,
+        description: template.description,
         startAt: start,
         endAt: start.add(Duration(minutes: template.durationMinutes)),
         timezone: reminders.timezone,
         calendarId: template.calendarId,
         color: template.color,
-        location: null,
-        instructor: null,
+        location: kind == 'personal' ? null : template.location,
+        instructor: kind == 'course' ? template.instructor : null,
         reminderMinutesBefore: template.reminderMinutesBefore,
         recurrence: null,
       ),
@@ -178,13 +185,15 @@ class CalendarController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> _syncReminders() async {
+  Future<void> _syncRemindersAndWidget() async {
     try {
-      final from = now;
-      final upcoming = await api.fetchOccurrences(from, from.add(reminderLookahead));
+      final current = now;
+      final todayStart = startOfDay(current);
+      final upcoming = await api.fetchOccurrences(todayStart, current.add(reminderLookahead));
       await reminders.schedule(upcoming);
+      await homeWidget.update(upcoming: upcoming, calendars: calendars, now: current);
     } catch (e) {
-      debugPrint('Hatırlatıcılar kurulamadı: $e');
+      debugPrint('Hatırlatıcılar veya ana ekran aracı güncellenemedi: $e');
     }
   }
 }

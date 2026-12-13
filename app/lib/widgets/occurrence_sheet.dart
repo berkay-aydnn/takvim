@@ -28,6 +28,13 @@ class EditOccurrenceAction extends OccurrenceAction {
   final Occurrence occurrence;
 }
 
+class CopyTaskAction extends OccurrenceAction {
+  const CopyTaskAction(this.task, this.occurrence);
+
+  final Task task;
+  final Occurrence occurrence;
+}
+
 enum _Scope { onlyThisDay, wholeSeries }
 
 class OccurrenceSheet extends StatefulWidget {
@@ -224,32 +231,46 @@ class _OccurrenceSheetState extends State<OccurrenceSheet> {
                 child: Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
               ),
             const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: o.isDone
+                  ? OutlinedButton(
+                      onPressed: _busy ? null : _toggleDone,
+                      child: const Text('Geri al'),
+                    )
+                  : FilledButton.icon(
+                      onPressed: _busy ? null : _toggleDone,
+                      icon: const Icon(Icons.check),
+                      label: const Text('Tamamlandı'),
+                    ),
+            ),
+            const SizedBox(height: 8),
             Row(
               children: [
                 Expanded(
-                  child: o.isDone
-                      ? OutlinedButton(
-                          onPressed: _busy ? null : _toggleDone,
-                          child: const Text('Geri al'),
-                        )
-                      : FilledButton.icon(
-                          onPressed: _busy ? null : _toggleDone,
-                          icon: const Icon(Icons.check),
-                          label: const Text('Tamamlandı'),
-                        ),
-                ),
-                const SizedBox(width: 8),
-                OutlinedButton(
-                  onPressed: _busy || task == null ? null : _edit,
-                  child: const Text('Düzenle'),
-                ),
-                const SizedBox(width: 8),
-                OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Theme.of(context).colorScheme.error,
+                  child: OutlinedButton(
+                    onPressed: _busy || task == null ? null : _edit,
+                    child: const Text('Düzenle'),
                   ),
-                  onPressed: _busy ? null : _delete,
-                  child: const Text('Sil'),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: _busy || task == null
+                        ? null
+                        : () => Navigator.of(context).pop(CopyTaskAction(task, o)),
+                    child: const Text('Kopyala'),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Theme.of(context).colorScheme.error,
+                    ),
+                    onPressed: _busy ? null : _delete,
+                    child: const Text('Sil'),
+                  ),
                 ),
               ],
             ),

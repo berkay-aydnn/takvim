@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:takvim_core/takvim_core.dart' as core;
 
 import 'app.dart';
+import 'services/home_widget_service.dart';
 import 'services/local_calendar_api.dart';
 import 'services/reminder_service.dart';
 import 'state/calendar_controller.dart';
@@ -34,6 +35,7 @@ Future<void> main() async {
   final controller = CalendarController(
     api: LocalCalendarApi(repository),
     reminders: reminders,
+    homeWidget: AndroidHomeWidgetService(),
   );
   final theme = await ThemeController.load();
   runApp(TakvimApp(controller: controller, theme: theme));

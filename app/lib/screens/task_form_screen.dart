@@ -9,7 +9,7 @@ import '../utils/colors.dart';
 import '../utils/dates.dart';
 import '../utils/recurrence_text.dart';
 
-enum FormMode { create, edit, occurrence }
+enum FormMode { create, edit, occurrence, copy }
 
 class TaskFormArgs {
   const TaskFormArgs._(this.mode, {this.start, this.task, this.occurrence});
@@ -18,6 +18,8 @@ class TaskFormArgs {
   factory TaskFormArgs.edit(Task task) => TaskFormArgs._(FormMode.edit, task: task);
   factory TaskFormArgs.occurrence(Occurrence occurrence) =>
       TaskFormArgs._(FormMode.occurrence, occurrence: occurrence);
+  factory TaskFormArgs.copy(Task task, {Occurrence? occurrence}) =>
+      TaskFormArgs._(FormMode.copy, task: task, occurrence: occurrence);
 
   final FormMode mode;
   final DateTime? start;
@@ -61,15 +63,32 @@ class _TaskFormScreenState extends State<TaskFormScreen> {
   Set<String> _weekdays = {};
   String? _until;
   String? _templateId;
+  String? _subTemplateId;
+
+  bool _saveAsTemplate = false;
+  bool _saveAsSubTemplate = false;
+  String? _saveParentTemplateId;
+  bool _saveDefaultStartTime = true;
 
   Map<String, String> _errors = {};
   bool _saving = false;
 
   FormMode get mode => widget.args.mode;
   bool get limited => mode == FormMode.occurrence;
+  bool get isCreating => mode == FormMode.create || mode == FormMode.copy;
   List<CalendarLayer> get calendars => widget.controller.calendars;
   CalendarLayer? get selectedCalendar => widget.controller.calendarOf(_calendarId);
   bool get endsNextDay => _minutes(_endTime) < _minutes(_startTime);
+  bool get _templatesAtLimit => widget.controller.templates.length >= TaskTemplate.limit;
+
+  TaskTemplate? get _selectedTemplate {
+    final id = _templateId;
+    if (id == null) return null;
+    for (final t in widget.controller.templates) {
+      if (t.id == id) return t;
+    }
+    return null;
+  }
 
   @override
   void initState() {
@@ -88,10 +107,12 @@ class _TaskFormScreenState extends State<TaskFormScreen> {
         _calendarId = defaultCalendar;
         _reminder = 30;
       case FormMode.edit:
+      case FormMode.copy:
         final t = args.task!;
-        start = t.startAt.toLocal();
-        end = t.endAt.toLocal();
-        _title.text = t.title;
+        final o = args.occurrence;
+        start = o?.startAt ?? t.startAt.toLocal();
+        end = o?.endAt ?? t.endAt.toLocal();
+        _title.text = o?.title ?? t.title;
         _description.text = t.description ?? '';
         _location.text = t.location ?? '';
         _instructor.text = t.instructor ?? '';
@@ -118,6 +139,10 @@ class _TaskFormScreenState extends State<TaskFormScreen> {
     _startTime = TimeOfDay.fromDateTime(start);
     _endTime = TimeOfDay.fromDateTime(end);
     if (_weekdays.isEmpty) _weekdays = {weekdayCodeOf(start)};
+    _saveParentTemplateId = widget.controller.templates.firstOrNull?.id;
+    if (_templatesAtLimit && _saveParentTemplateId != null) {
+      _saveAsSubTemplate = true;
+    }
   }
 
   @override
@@ -140,15 +165,20 @@ class _TaskFormScreenState extends State<TaskFormScreen> {
     return (start, end);
   }
 
-  void _applyTemplate(TaskTemplate t) {
+  void _applyTemplate(TaskTemplate t, {TaskSubTemplate? sub}) {
+    final effective = sub == null ? t : t.resolveSubTemplate(sub);
     setState(() {
       _templateId = t.id;
-      _title.text = t.title;
-      _calendarId = t.calendarId;
-      _color = t.color;
-      _reminder = t.reminderMinutesBefore;
+      _subTemplateId = sub?.id;
+      _title.text = effective.title;
+      _description.text = effective.description ?? '';
+      _location.text = effective.location ?? '';
+      _instructor.text = effective.instructor ?? '';
+      _calendarId = effective.calendarId;
+      _color = effective.color;
+      _reminder = effective.reminderMinutesBefore;
       _endTime = TimeOfDay.fromDateTime(
-        _combine(_date, _startTime).add(Duration(minutes: t.durationMinutes)),
+        _combine(_date, _startTime).add(Duration(minutes: effective.durationMinutes)),
       );
       _errors = {};
     });
@@ -212,7 +242,9 @@ class _TaskFormScreenState extends State<TaskFormScreen> {
       description: text(_description),
       startAt: start,
       endAt: end,
-      timezone: widget.args.task?.timezone ?? widget.controller.reminders.timezone,
+      timezone: mode == FormMode.edit
+          ? widget.args.task!.timezone
+          : widget.controller.reminders.timezone,
       calendarId: _calendarId,
       color: _color,
       location: kind == 'personal' ? null : text(_location),
@@ -220,6 +252,59 @@ class _TaskFormScreenState extends State<TaskFormScreen> {
       reminderMinutesBefore: _reminder,
       recurrence: _buildRecurrence(),
     );
+  }
+
+  String _truncateTitle60(String value) {
+    final trimmed = value.trim();
+    final runes = trimmed.runes;
+    if (runes.length <= 60) return trimmed;
+    return String.fromCharCodes(runes.take(60));
+  }
+
+  String _formatTimeOfDay(TimeOfDay t) =>
+      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+  Future<void> _persistTemplateFromForm(TaskInput input) async {
+    final api = widget.controller.api;
+    final durationMinutes = input.endAt.difference(input.startAt).inMinutes.clamp(5, 1440);
+    final title = _truncateTitle60(input.title);
+    final defaultStartTime = _saveDefaultStartTime ? _formatTimeOfDay(_startTime) : null;
+
+    if (_saveAsSubTemplate) {
+      final parentId = _saveParentTemplateId;
+      final parent = widget.controller.templates.where((t) => t.id == parentId).firstOrNull;
+      if (parent == null || parent.subTemplates.length >= TaskSubTemplate.limit) return;
+      final nextSub = TaskSubTemplate(
+        id: 'sub-${DateTime.now().microsecondsSinceEpoch}',
+        title: title,
+        durationMinutes: durationMinutes,
+        color: input.color,
+        description: input.description,
+        location: input.location,
+        instructor: input.instructor,
+        reminderMinutesBefore: input.reminderMinutesBefore,
+        defaultStartTime: defaultStartTime,
+      );
+      final updatedSubs = [...parent.subTemplates, nextSub];
+      await api.updateTemplate(parent.id, {
+        'subTemplates': [for (final s in updatedSubs) s.toJson()],
+      });
+    } else {
+      await api.createTemplate(
+        TaskTemplateInput(
+          title: title,
+          durationMinutes: durationMinutes,
+          calendarId: input.calendarId,
+          color: input.color,
+          description: input.description,
+          location: input.location,
+          instructor: input.instructor,
+          reminderMinutesBefore: input.reminderMinutesBefore,
+          defaultStartTime: defaultStartTime,
+        ),
+      );
+    }
+    await widget.controller.reloadTemplates();
   }
 
   Future<void> _save() async {
@@ -236,7 +321,20 @@ class _TaskFormScreenState extends State<TaskFormScreen> {
       DateTime savedStart;
       switch (mode) {
         case FormMode.create:
-          savedStart = (await api.createTask(_buildInput())).startAt.toLocal();
+        case FormMode.copy:
+          final input = _buildInput();
+          savedStart = (await api.createTask(input)).startAt.toLocal();
+          if (_saveAsTemplate) {
+            try {
+              await _persistTemplateFromForm(input);
+            } on ApiException catch (e) {
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('Plan kaydedildi ama şablon eklenemedi: ${e.message}')),
+                );
+              }
+            }
+          }
         case FormMode.edit:
           final patch = _buildInput().toJson();
           savedStart = (await api.updateTask(widget.args.task!.id, patch)).startAt.toLocal();
@@ -274,6 +372,7 @@ class _TaskFormScreenState extends State<TaskFormScreen> {
 
   String get _heading => switch (mode) {
     FormMode.create => 'Yeni görev',
+    FormMode.copy => 'Görevi kopyala',
     FormMode.edit => widget.args.task!.recurrence != null ? 'Tüm seriyi düzenle' : 'Görevi düzenle',
     FormMode.occurrence => 'Sadece bu günü düzenle',
   };
@@ -282,6 +381,7 @@ class _TaskFormScreenState extends State<TaskFormScreen> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final kind = selectedCalendar?.kind;
+    final selectedTemplate = _selectedTemplate;
 
     return Scaffold(
       appBar: AppBar(
@@ -302,6 +402,8 @@ class _TaskFormScreenState extends State<TaskFormScreen> {
             ),
           if (mode == FormMode.edit && widget.args.task!.recurrence != null)
             const _Hint('Değişiklik serinin tüm günlerine uygulanır. "Gün", serinin ilk günüdür.'),
+          if (mode == FormMode.copy)
+            const _Hint('Bu görev kopyalanıyor. İstersen gün, saat veya bilgileri değiştirip kaydet.'),
           if (mode == FormMode.create && widget.controller.templates.isNotEmpty) ...[
             const _Label('Hazır şablon (isteğe bağlı)'),
             Wrap(
@@ -310,12 +412,35 @@ class _TaskFormScreenState extends State<TaskFormScreen> {
               children: [
                 for (final t in widget.controller.templates)
                   ChoiceChip(
-                    label: Text(t.title),
+                    label: Text(
+                      t.subTemplates.isEmpty ? t.title : '${t.title} (${t.subTemplates.length})',
+                    ),
                     selected: _templateId == t.id,
                     onSelected: (_) => _applyTemplate(t),
                   ),
               ],
             ),
+            if (selectedTemplate != null && selectedTemplate.subTemplates.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              const _Label('Alt şablon'),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  ChoiceChip(
+                    label: Text('Genel (${selectedTemplate.title})'),
+                    selected: _subTemplateId == null,
+                    onSelected: (_) => _applyTemplate(selectedTemplate),
+                  ),
+                  for (final sub in selectedTemplate.subTemplates)
+                    ChoiceChip(
+                      label: Text(sub.title),
+                      selected: _subTemplateId == sub.id,
+                      onSelected: (_) => _applyTemplate(selectedTemplate, sub: sub),
+                    ),
+                ],
+              ),
+            ],
             const SizedBox(height: 12),
           ],
           TextField(
@@ -471,6 +596,10 @@ class _TaskFormScreenState extends State<TaskFormScreen> {
               ],
             ),
             if (_errors['reminder'] != null) _ErrorText(_errors['reminder']!),
+            if (isCreating) ...[
+              const SizedBox(height: 16),
+              _saveAsTemplateSection(scheme),
+            ],
           ],
           if (_errors['form'] != null) ...[
             const SizedBox(height: 12),
@@ -495,66 +624,161 @@ class _TaskFormScreenState extends State<TaskFormScreen> {
       Frequency.weekly => 'haftada',
       Frequency.monthly => 'ayda',
     };
-    return Container(
-      margin: const EdgeInsets.only(top: 12),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Material(
         color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
         borderRadius: BorderRadius.circular(12),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+        clipBehavior: Clip.antiAlias,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              IconButton(
-                onPressed: _interval > 1 ? () => setState(() => _interval--) : null,
-                icon: const Icon(Icons.remove),
+              Row(
+                children: [
+                  IconButton(
+                    onPressed: _interval > 1 ? () => setState(() => _interval--) : null,
+                    icon: const Icon(Icons.remove),
+                  ),
+                  Text('$_interval $unit bir'),
+                  IconButton(
+                    onPressed: _interval < 99 ? () => setState(() => _interval++) : null,
+                    icon: const Icon(Icons.add),
+                  ),
+                ],
               ),
-              Text('$_interval $unit bir'),
-              IconButton(
-                onPressed: _interval < 99 ? () => setState(() => _interval++) : null,
-                icon: const Icon(Icons.add),
+              if (_frequency == Frequency.weekly)
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    for (final code in weekdayCodes)
+                      FilterChip(
+                        label: Text(weekdayShortName(code)),
+                        selected: _weekdays.contains(code),
+                        showCheckmark: false,
+                        onSelected: (on) => setState(() {
+                          on ? _weekdays.add(code) : _weekdays.remove(code);
+                          _errors.remove('recurrence');
+                        }),
+                      ),
+                  ],
+                ),
+              if (_frequency == Frequency.monthly)
+                Text(
+                  'Her ay, ayın ${_date.day}. günü. O gün olmayan aylarda (ör. 31 Şubat) atlanır.',
+                  style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Bitiş tarihi'),
+                subtitle: _until == null ? null : Text(formatLongDate(parseDateKey(_until!))),
+                value: _until != null,
+                onChanged: (on) {
+                  if (on) {
+                    _pickUntil();
+                  } else {
+                    setState(() => _until = null);
+                  }
+                },
               ),
+              if (_errors['recurrence'] != null) _ErrorText(_errors['recurrence']!),
             ],
           ),
-          if (_frequency == Frequency.weekly)
-            Wrap(
-              spacing: 6,
-              runSpacing: 4,
-              children: [
-                for (final code in weekdayCodes)
-                  FilterChip(
-                    label: Text(weekdayShortName(code)),
-                    selected: _weekdays.contains(code),
-                    showCheckmark: false,
-                    onSelected: (on) => setState(() {
-                      on ? _weekdays.add(code) : _weekdays.remove(code);
-                      _errors.remove('recurrence');
-                    }),
-                  ),
-              ],
-            ),
-          if (_frequency == Frequency.monthly)
-            Text(
-              'Her ay, ayın ${_date.day}. günü. O gün olmayan aylarda (ör. 31 Şubat) atlanır.',
-              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-            ),
-          SwitchListTile(
+        ),
+      ),
+    );
+  }
+
+  Widget _saveAsTemplateSection(ColorScheme scheme) {
+    final templates = widget.controller.templates;
+    final eligibleParents = [
+      for (final t in templates)
+        if (t.subTemplates.length < TaskSubTemplate.limit) t,
+    ];
+    final canSaveTopLevel = !_templatesAtLimit;
+    final canSaveSub = eligibleParents.isNotEmpty;
+    final canSaveAny = canSaveTopLevel || canSaveSub;
+
+    if (_saveAsSubTemplate &&
+        !eligibleParents.any((t) => t.id == _saveParentTemplateId)) {
+      _saveParentTemplateId = eligibleParents.firstOrNull?.id;
+    }
+
+    return Material(
+      color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+      borderRadius: BorderRadius.circular(12),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+          CheckboxListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('Bitiş tarihi'),
-            subtitle: _until == null ? null : Text(formatLongDate(parseDateKey(_until!))),
-            value: _until != null,
-            onChanged: (on) {
-              if (on) {
-                _pickUntil();
-              } else {
-                setState(() => _until = null);
-              }
-            },
+            title: const Text('Şablon olarak da kaydet'),
+            subtitle: Text(
+              !canSaveAny
+                  ? 'Şablon sınırına ulaşıldı.'
+                  : (_saveAsTemplate
+                        ? 'Planla birlikte şablonlarına eklenecek.'
+                        : 'İşaretlersen bu planı hızlıca tekrar kullanabilirsin.'),
+            ),
+            value: _saveAsTemplate && canSaveAny,
+            onChanged: !canSaveAny
+                ? null
+                : (checked) => setState(() {
+                    _saveAsTemplate = checked ?? false;
+                    if (_saveAsTemplate && !canSaveTopLevel && canSaveSub) {
+                      _saveAsSubTemplate = true;
+                      _saveParentTemplateId ??= eligibleParents.first.id;
+                    }
+                  }),
           ),
-          if (_errors['recurrence'] != null) _ErrorText(_errors['recurrence']!),
+          if (_saveAsTemplate && canSaveAny) ...[
+            if (canSaveTopLevel && canSaveSub)
+              SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: false, label: Text('Yeni şablon')),
+                  ButtonSegment(value: true, label: Text('Alt şablon')),
+                ],
+                selected: {_saveAsSubTemplate},
+                showSelectedIcon: false,
+                onSelectionChanged: (value) => setState(() {
+                  _saveAsSubTemplate = value.first;
+                  if (_saveAsSubTemplate) {
+                    _saveParentTemplateId ??= eligibleParents.first.id;
+                  }
+                }),
+              ),
+            if (_saveAsSubTemplate && canSaveSub) ...[
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                initialValue: _saveParentTemplateId ?? eligibleParents.first.id,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  labelText: 'Üst şablon',
+                  border: OutlineInputBorder(),
+                ),
+                items: [
+                  for (final t in eligibleParents)
+                    DropdownMenuItem(value: t.id, child: Text(t.title)),
+                ],
+                onChanged: (value) => setState(() => _saveParentTemplateId = value),
+              ),
+            ],
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(
+                'Varsayılan başlangıç saatini kaydet (${_formatTimeOfDay(_startTime)})',
+              ),
+              value: _saveDefaultStartTime,
+              onChanged: (value) => setState(() => _saveDefaultStartTime = value ?? true),
+            ),
+          ],
         ],
+      ),
       ),
     );
   }

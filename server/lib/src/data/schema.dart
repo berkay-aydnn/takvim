@@ -91,6 +91,11 @@ const schemaStatements = [
           ('tpl-toplanti', 'Toplantı', 60, 'cal-is', NULL, 10, 4);
       END IF;
     END IF;
+
+    ALTER TABLE templates ADD COLUMN IF NOT EXISTS description text;
+    ALTER TABLE templates ADD COLUMN IF NOT EXISTS location text;
+    ALTER TABLE templates ADD COLUMN IF NOT EXISTS instructor text;
+    ALTER TABLE templates ADD COLUMN IF NOT EXISTS sub_templates jsonb NOT NULL DEFAULT '[]'::jsonb;
   END;
   $$
   ''',

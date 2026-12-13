@@ -38,8 +38,12 @@ void main() {
       'id': id,
       'title': 'Yürüyüş',
       'color': null,
+      'description': null,
+      'location': null,
+      'instructor': null,
       'reminderMinutesBefore': null,
       'defaultStartTime': '18:30',
+      'subTemplates': <Object?>[],
     });
 
     await call('POST', '/templates', {...draft, 'title': 'Bisiklet'});

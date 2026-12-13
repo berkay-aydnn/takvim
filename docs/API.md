@@ -54,10 +54,14 @@ görevin rengi yoksa katmanın rengi kullanılır.
 | `durationMinutes` | 5–1440 arasında tam sayı |
 | `calendarId` | Mevcut bir takvimin kimliği |
 | `color` | `"#RRGGBB"` veya `null` |
+| `description` | İsteğe bağlı açıklama metni veya `null` |
+| `location` | İsteğe bağlı yer/sınıf bilgisi veya `null` |
+| `instructor` | İsteğe bağlı hoca adı (ders katmanı) veya `null` |
 | `reminderMinutesBefore` | 0 veya pozitif tam sayı ya da `null` |
 | `defaultStartTime` | Yerel saat, `"HH:mm"` (00:00–23:59) ya da `null` |
+| `subTemplates` | İsteğe bağlı alt şablon listesi (en fazla 20 kayıt); her biri `id`, `title`, `durationMinutes`, `color`, `description`, `location`, `instructor`, `reminderMinutesBefore`, `defaultStartTime` alanlarını taşır |
 
-Hazır örnekler dahil en fazla 10 şablon bulunabilir. Kullanıcı şablon ekleyebilir, düzenleyebilir ve silebilir.
+Hazır örnekler dahil en fazla 10 şablon bulunabilir. Kullanıcı şablon ekleyebilir, düzenleyebilir, kopyalayabilir, alt şablon tanımlayabilir ve silebilir.
 
 > v1'de takvim katmanları sabit olabilir (veritabanına elle eklenir).
 

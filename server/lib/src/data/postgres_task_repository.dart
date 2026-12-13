@@ -42,7 +42,8 @@ class PostgresTaskRepository implements TaskRepository {
   }
 
   static const _templateColumns =
-      'id, title, duration_minutes, calendar_id, color, reminder_minutes_before, default_start_time';
+      'id, title, duration_minutes, calendar_id, color, reminder_minutes_before, '
+      'default_start_time, description, location, instructor, sub_templates';
 
   @override
   Future<List<TaskTemplate>> listTemplates() => _listTemplates(_db);
@@ -62,9 +63,10 @@ class PostgresTaskRepository implements TaskRepository {
         Sql.named('''
           INSERT INTO templates
             (id, title, duration_minutes, calendar_id, color, reminder_minutes_before,
-             default_start_time, sort_order)
+             default_start_time, description, location, instructor, sub_templates, sort_order)
           SELECT 'tpl-' || gen_random_uuid()::text, @title:text, @durationMinutes:int4,
                  @calendarId:text, @color:text, @reminderMinutesBefore:int8, @defaultStartTime:text,
+                 @description:text, @location:text, @instructor:text, @subTemplates:jsonb,
                  (SELECT COALESCE(max(sort_order), 0) + 1 FROM templates)
           WHERE (SELECT count(*) FROM templates) < @limit:int4
           RETURNING $_templateColumns
@@ -94,7 +96,11 @@ class PostgresTaskRepository implements TaskRepository {
           UPDATE templates SET title = @title:text, duration_minutes = @durationMinutes:int4,
             calendar_id = @calendarId:text, color = @color:text,
             reminder_minutes_before = @reminderMinutesBefore:int8,
-            default_start_time = @defaultStartTime:text
+            default_start_time = @defaultStartTime:text,
+            description = @description:text,
+            location = @location:text,
+            instructor = @instructor:text,
+            sub_templates = @subTemplates:jsonb
           WHERE id = @id:text
           RETURNING $_templateColumns
         '''),
@@ -137,15 +143,38 @@ class PostgresTaskRepository implements TaskRepository {
     return result.affectedRows > 0;
   }
 
-  TaskTemplate _templateFromRow(ResultRow row) => TaskTemplate(
-    id: row[0] as String,
-    title: row[1] as String,
-    durationMinutes: row[2] as int,
-    calendarId: row[3] as String,
-    color: row[4] as String?,
-    reminderMinutesBefore: row[5] as int?,
-    defaultStartTime: row[6] as String?,
-  );
+  TaskTemplate _templateFromRow(ResultRow row) {
+    final rawSubs = row[10];
+    final subTemplates = <TaskSubTemplate>[
+      if (rawSubs is List)
+        for (final item in rawSubs)
+          if (item is Map)
+            TaskSubTemplate(
+              id: item['id'] as String,
+              title: item['title'] as String,
+              durationMinutes: item['durationMinutes'] as int,
+              color: item['color'] as String?,
+              description: item['description'] as String?,
+              location: item['location'] as String?,
+              instructor: item['instructor'] as String?,
+              reminderMinutesBefore: item['reminderMinutesBefore'] as int?,
+              defaultStartTime: item['defaultStartTime'] as String?,
+            ),
+    ];
+    return TaskTemplate(
+      id: row[0] as String,
+      title: row[1] as String,
+      durationMinutes: row[2] as int,
+      calendarId: row[3] as String,
+      color: row[4] as String?,
+      reminderMinutesBefore: row[5] as int?,
+      defaultStartTime: row[6] as String?,
+      description: row[7] as String?,
+      location: row[8] as String?,
+      instructor: row[9] as String?,
+      subTemplates: List.unmodifiable(subTemplates),
+    );
+  }
 
   @override
   Future<List<Task>> listTasks() => _listTasks(_db);

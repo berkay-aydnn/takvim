@@ -418,4 +418,111 @@ void main() {
       expect(moves, 0);
     },
   );
+
+  testWidgets('yakınlaştır, uzaklaştır ve sıfırla saat yüksekliğini günceller', (tester) async {
+    await setWideScreen(tester);
+    final api = FakeCalendarApi();
+    final controller = CalendarController(
+      api: api,
+      reminders: const NoopReminderService(),
+      clock: () => clockNow,
+    );
+    await controller.start();
+
+    final gridKey = GlobalKey<TimeGridState>();
+    double? reportedHeight;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TimeGrid(
+            key: gridKey,
+            controller: controller,
+            onTapOccurrence: (_) {},
+            onTapSlot: (_) {},
+            onFirstDayChanged: (_) {},
+            onMoveOccurrence: (_, _) async {},
+            onZoomChanged: (h) => reportedHeight = h,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(gridKey.currentState!.currentHourHeight, hourHeight);
+
+    gridKey.currentState!.zoomIn();
+    await tester.pump();
+    expect(gridKey.currentState!.currentHourHeight, greaterThan(hourHeight));
+    expect(reportedHeight, closeTo(gridKey.currentState!.currentHourHeight / hourHeight, 0.001));
+
+    final zoomedIn = gridKey.currentState!.currentHourHeight;
+    gridKey.currentState!.zoomOut();
+    await tester.pump();
+    expect(gridKey.currentState!.currentHourHeight, lessThan(zoomedIn));
+
+    gridKey.currentState!.zoomOut();
+    await tester.pump();
+    expect(gridKey.currentState!.currentHourHeight, lessThan(hourHeight));
+
+    gridKey.currentState!.resetZoom();
+    await tester.pump();
+    expect(gridKey.currentState!.currentHourHeight, hourHeight);
+  });
+
+  testWidgets('iki parmakla kıstırma ve açma hareketi takvimde zoom yapar', (tester) async {
+    await setWideScreen(tester);
+    final api = FakeCalendarApi();
+    final controller = CalendarController(
+      api: api,
+      reminders: const NoopReminderService(),
+      clock: () => clockNow,
+    );
+    await controller.start();
+
+    final gridKey = GlobalKey<TimeGridState>();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: TimeGrid(
+            key: gridKey,
+            controller: controller,
+            onTapOccurrence: (_) {},
+            onTapSlot: (_) {},
+            onFirstDayChanged: (_) {},
+            onMoveOccurrence: (_, _) async {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // İki parmakla dışa açma (zoom in)
+    final p1 = await tester.startGesture(const Offset(400, 350), pointer: 1);
+    final p2 = await tester.startGesture(const Offset(400, 450), pointer: 2);
+    await tester.pump();
+    await p1.moveTo(const Offset(400, 300));
+    await p2.moveTo(const Offset(400, 500));
+    await tester.pump();
+    await p1.up();
+    await p2.up();
+    await tester.pumpAndSettle();
+
+    final afterZoomIn = gridKey.currentState!.currentHourHeight;
+    expect(afterZoomIn, greaterThan(hourHeight));
+
+    // İki parmakla içe kıstırma (ters zoom / zoom out)
+    final p3 = await tester.startGesture(const Offset(400, 300), pointer: 3);
+    final p4 = await tester.startGesture(const Offset(400, 500), pointer: 4);
+    await tester.pump();
+    await p3.moveTo(const Offset(400, 380));
+    await p4.moveTo(const Offset(400, 420));
+    await tester.pump();
+    await p3.up();
+    await p4.up();
+    await tester.pumpAndSettle();
+
+    expect(gridKey.currentState!.currentHourHeight, lessThan(afterZoomIn));
+  });
 }

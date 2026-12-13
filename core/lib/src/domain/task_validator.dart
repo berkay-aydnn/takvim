@@ -139,6 +139,16 @@ class TaskValidator {
       errors['defaultStartTime'] = 'Başlangıç saati HH:mm biçiminde olmalı';
     }
 
+    final description = _optionalText(json, 'description', errors);
+    final location = _optionalText(json, 'location', errors);
+    final instructor = _optionalText(json, 'instructor', errors);
+
+    final subTemplates = _parseSubTemplates(
+      json['subTemplates'],
+      defaultDuration: duration is int && duration >= 5 && duration <= 1440 ? duration : 60,
+      errors: errors,
+    );
+
     if (errors.isNotEmpty) throw ApiException.validation(errors);
 
     return TaskTemplateDraft(
@@ -148,7 +158,96 @@ class TaskValidator {
       color: color as String?,
       reminderMinutesBefore: reminder as int?,
       defaultStartTime: defaultStartTime as String?,
+      description: description,
+      location: location,
+      instructor: instructor,
+      subTemplates: subTemplates,
     );
+  }
+
+  List<TaskSubTemplate> _parseSubTemplates(
+    Object? raw, {
+    required int defaultDuration,
+    required Map<String, String> errors,
+  }) {
+    if (raw == null) return const [];
+    if (raw is! List) {
+      errors['subTemplates'] = 'Alt şablonlar bir liste olmalı';
+      return const [];
+    }
+    if (raw.length > TaskSubTemplate.limit) {
+      errors['subTemplates'] = 'Bir şablonda en fazla ${TaskSubTemplate.limit} alt şablon olabilir';
+      return const [];
+    }
+
+    final result = <TaskSubTemplate>[];
+    final seenIds = <String>{};
+    for (var i = 0; i < raw.length; i++) {
+      final item = raw[i];
+      if (item is! Map) {
+        errors['subTemplates'] = 'Alt şablon kaydı nesne olmalı';
+        return const [];
+      }
+      final map = item.cast<String, Object?>();
+      final subErrors = <String, String>{};
+      final rawId = _string(map, 'id', subErrors)?.trim();
+      var id = (rawId == null || rawId.isEmpty) ? 'sub-${i + 1}' : rawId;
+      while (!seenIds.add(id)) {
+        id = '$id-${seenIds.length}';
+      }
+
+      final title = _string(map, 'title', subErrors)?.trim();
+      if (title == null || title.isEmpty) {
+        subErrors.putIfAbsent('title', () => 'Alt şablon başlığı boş olamaz');
+      } else if (title.runes.length > 60) {
+        subErrors['title'] = 'Alt şablon başlığı en fazla 60 karakter olabilir';
+      }
+
+      final duration = map['durationMinutes'] ?? defaultDuration;
+      if (duration is! int || duration < 5 || duration > 1440) {
+        subErrors['durationMinutes'] = 'Süre 5 ile 1440 dakika arasında bir tam sayı olmalı';
+      }
+
+      final color = map['color'];
+      if (color != null && (color is! String || !_colorPattern.hasMatch(color))) {
+        subErrors['color'] = 'Renk #RRGGBB biçiminde olmalı';
+      }
+
+      final reminder = map['reminderMinutesBefore'];
+      if (reminder != null && (reminder is! int || reminder < 0)) {
+        subErrors['reminderMinutesBefore'] = 'Hatırlatma süresi 0 veya pozitif tam sayı olmalı';
+      }
+
+      final defaultStartTime = map['defaultStartTime'];
+      if (defaultStartTime != null &&
+          (defaultStartTime is! String || !_localTimePattern.hasMatch(defaultStartTime))) {
+        subErrors['defaultStartTime'] = 'Başlangıç saati HH:mm biçiminde olmalı';
+      }
+
+      final description = _optionalText(map, 'description', subErrors);
+      final location = _optionalText(map, 'location', subErrors);
+      final instructor = _optionalText(map, 'instructor', subErrors);
+
+      if (subErrors.isNotEmpty) {
+        errors['subTemplates'] = subErrors.values.first;
+        continue;
+      }
+
+      result.add(
+        TaskSubTemplate(
+          id: id,
+          title: title!,
+          durationMinutes: duration as int,
+          color: color as String?,
+          description: description,
+          location: location,
+          instructor: instructor,
+          reminderMinutesBefore: reminder as int?,
+          defaultStartTime: defaultStartTime as String?,
+        ),
+      );
+    }
+    return List.unmodifiable(result);
   }
 
   static OccurrenceOverrides? parseOverrides(String type, Object? raw, Map<String, String> errors) {

@@ -209,4 +209,61 @@ void main() {
       expect((await (await FileTaskRepository.open(file)).listTasks()), hasLength(1));
     });
   });
+
+  test('şablon alt şablonları ve hoca/yer alanları snapshot ile korunur ve eski snapshot uyumludur', () async {
+    final source = MemoryTaskRepository();
+    final service = TaskService(source);
+    final created = await service.createTemplate({
+      'title': 'Ders',
+      'calendarId': 'cal-ders',
+      'durationMinutes': 90,
+      'description': 'Haftalık ders',
+      'location': 'D-101',
+      'instructor': 'Prof. Dr. Kaya',
+      'subTemplates': [
+        {
+          'id': 'sub-mat',
+          'title': 'Matematik I',
+          'durationMinutes': 120,
+          'defaultStartTime': '09:00',
+          'location': 'Amfi 2',
+          'instructor': 'Doç. Dr. Yılmaz',
+          'description': 'Analiz',
+        },
+      ],
+    });
+
+    final exportedAt = DateTime.utc(2026, 12, 11);
+    final snapshot = exportSnapshot(source, exportedAt: exportedAt);
+
+    final destination = MemoryTaskRepository();
+    importSnapshot(destination, jsonEncode(snapshot));
+    final imported = (await destination.listTemplates()).firstWhere((t) => t.id == created.id);
+    expect(imported.location, 'D-101');
+    expect(imported.instructor, 'Prof. Dr. Kaya');
+    expect(imported.description, 'Haftalık ders');
+    expect(imported.subTemplates, hasLength(1));
+    expect(imported.subTemplates.single.title, 'Matematik I');
+    expect(imported.subTemplates.single.location, 'Amfi 2');
+    expect(imported.subTemplates.single.instructor, 'Doç. Dr. Yılmaz');
+
+    // Eski sürüm snapshot (yeni opsiyonel alanlar olmadan) sorunsuz yüklenmeli
+    final legacyTemplates = (snapshot['templates'] as List)
+        .map((item) {
+          final map = Map<String, Object?>.from(item as Map);
+          map
+            ..remove('description')
+            ..remove('location')
+            ..remove('instructor')
+            ..remove('subTemplates');
+          return map;
+        })
+        .toList();
+    final legacyDestination = MemoryTaskRepository();
+    importSnapshot(legacyDestination, jsonEncode({...snapshot, 'templates': legacyTemplates}));
+    final legacyImported = (await legacyDestination.listTemplates()).firstWhere((t) => t.id == created.id);
+    expect(legacyImported.location, isNull);
+    expect(legacyImported.instructor, isNull);
+    expect(legacyImported.subTemplates, isEmpty);
+  });
 }
