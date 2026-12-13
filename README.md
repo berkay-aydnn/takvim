@@ -3,6 +3,14 @@
 Takvim, Linux masaüstünde ve Android/iOS telefonlarda sunucusuz çalışan bir Flutter uygulamasıdır.
 Her cihaz planını kendi veri dosyasında saklar. Planı JSON olarak dışa aktarıp diğer cihazda içe aktarabilirsin.
 
+## İndir (Android APK)
+
+- **Güncel Android APK (çoğu telefon, ARM64):** [takvim-arm64.apk](https://github.com/berkay-aydnn/takvim/releases/latest/download/takvim-arm64.apk)
+- **Eski telefonlar (ARMv7):** [takvim-eski-telefon-armv7.apk](https://github.com/berkay-aydnn/takvim/releases/latest/download/takvim-eski-telefon-armv7.apk)
+- **Tüm sürümler ve değişiklik notları:** [GitHub Releases](https://github.com/berkay-aydnn/takvim/releases/latest)
+
+> Test APK'ları debug anahtarıyla imzalanmıştır. İlk kurulumda Android'de "Bilinmeyen kaynaklardan yükleme" izni istenebilir.
+
 ## Klasörler
 
 | Klasör | İçerik |
